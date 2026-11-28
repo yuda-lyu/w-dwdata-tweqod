@@ -19,8 +19,29 @@ import fsCopyFolder from 'wsemi/src/fsCopyFolder.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
+import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
 import WDwdataBuilder from 'w-dwdata-builder/src/WDwdataBuilder.mjs'
 import downloadEqs from './downloadEqs.mjs'
+
+
+//chkFsResult, wsemi之檔案函數(fsCopyFile、fsCleanFolder等)失敗時回傳{ error }而不拋錯, 預設處理函數須檢查回傳, 有error即拋出, 使該項(逐項函數)或本輪(階段函數)判為失敗
+//拋出之錯誤訊息為固定詞彙msg, 不帶路徑、主鍵值與原錯誤訊息; 原錯誤帶系統錯誤碼(如EPERM、EBUSY、ENOSPC)者另設於code
+let chkFsResult = (r, msg) => {
+
+    //check
+    if (!r.error) {
+        return
+    }
+
+    //err
+    let err = new Error(msg)
+    let code = getDiagBriefErr(r.error).errCode
+    if (code !== undefined) {
+        err.code = code
+    }
+
+    throw err
+}
 
 
 /**
@@ -28,7 +49,9 @@ import downloadEqs from './downloadEqs.mjs'
  *
  * 執行階段最新hash數據放置於fdDwAttime，結束前只把本輪處理成功之項更新至fdDwCurrent(全部成功時為完全同步；處理失敗或未處理之項維持前次內容、下輪重試；本輪取消時不更新)，見w-dwdata-builder
  *
- * 執行階段最新數據放置於fdResult，前次數據會另存備份放置於fdResultTemp，於結束前會將fdResultTemp清空
+ * 執行階段最新數據放置於fdResult，前次數據會另存備份放置於fdResultTemp，於開始時與結束前會將fdResultTemp清空
+ *
+ * 預設之funDownload、funRemove、funAdd、funModify與清空fdResultTemp，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload與開始時清空失敗者取消本輪；結束前清空失敗者僅記錄錯誤事件
  *
  * @param {String} token 輸入氣象署OpenData之API用token字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
@@ -46,11 +69,11 @@ import downloadEqs from './downloadEqs.mjs'
  * @param {Function} [opt.funDownloadEqs=null] 輸入自定義下載地震數據函數，回傳資料陣列，預設null
  * @param {Function} [opt.funDownload=null] 輸入當前下載數據hash之函數，回傳資料陣列，預設null
  * @param {Function} [opt.funGetCurrent=null] 輸入已下載數據hash之函數，回傳資料陣列，預設null
- * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，預設null
- * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，預設null
- * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，預設null
+ * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，須可重複執行，未給予時清空`fdResult/<id>`後自fdDwStorage複製`<id>.json`至該資料夾，預設null
+ * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，須可重複執行，未給予時先備份`fdResult/<id>`(存在時)至`fdResultTemp/<id>`，再同funAdd之預設處理，預設null
+ * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/<id>`資料夾，預設null
  * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，預設0，代表不使用
- * @returns {Object} 回傳事件物件，可呼叫函數on監聽change事件
+ * @returns {Object} 回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel }(格式見w-dwdata-builder)
  * @example
  *
  * import fs from 'fs'
@@ -294,10 +317,10 @@ let WDwdataTweqod = async(token, opt = {}) => {
         eqs = reverse(eqs)
 
         //清空fdDwAttime
-        fsCleanFolder(fdDwAttime)
+        chkFsResult(fsCleanFolder(fdDwAttime), 'failed to clean fdDwAttime')
 
-        //複製已下載供比對hash用數據fdDwCurrent至fdDwAttime
-        fsCopyFolder(fdDwCurrent, fdDwAttime)
+        //複製已下載供比對hash用數據fdDwCurrent至fdDwAttime, 複製不完整時本次下載未含之舊項會被判為刪除, 故失敗即取消本輪
+        chkFsResult(fsCopyFolder(fdDwCurrent, fdDwAttime), 'failed to copy fdDwCurrent to fdDwAttime')
 
         //ltdtHashOld, 數據來源為fdDwCurrent, 故為舊hash數據清單
         let ltdtHashOld = treeFilesAndGetHashs(fdDwAttime)
@@ -396,7 +419,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
         let fd = `${fdResult}/${v.id}`
         if (fsIsFolder(fd)) {
-            fsDeleteFolder(fd)
+            chkFsResult(fsDeleteFolder(fd), 'failed to delete result folder')
         }
 
     }
@@ -409,13 +432,13 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
         let fd = `${fdResult}/${v.id}`
         if (!fsIsFolder(fd)) {
-            fsCreateFolder(fd)
+            chkFsResult(fsCreateFolder(fd), 'failed to create result folder')
         }
-        fsCleanFolder(fd)
+        chkFsResult(fsCleanFolder(fd), 'failed to clean result folder')
 
         let fpSrc = `${fdDwStorage}/${v.id}.json`
         let fpTar = `${fd}/${v.id}.json`
-        fsCopyFile(fpSrc, fpTar)
+        chkFsResult(fsCopyFile(fpSrc, fpTar), 'failed to copy result file')
 
     }
     if (!isfun(funAdd)) {
@@ -430,7 +453,9 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
             let fdSrc = `${fdResult}/${v.id}`
             let fdTar = `${fdResultTemp}/${v.id}`
-            fsCopyFolder(fdSrc, fdTar)
+            if (fsIsFolder(fdSrc)) { //舊資料夾不存在時(如已被移除)無數據可備份, 不視為失敗
+                chkFsResult(fsCopyFolder(fdSrc, fdTar), 'failed to backup result folder')
+            }
 
         }
 
@@ -439,13 +464,13 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
             let fd = `${fdResult}/${v.id}`
             if (!fsIsFolder(fd)) {
-                fsCreateFolder(fd)
+                chkFsResult(fsCreateFolder(fd), 'failed to create result folder')
             }
-            fsCleanFolder(fd)
+            chkFsResult(fsCleanFolder(fd), 'failed to clean result folder')
 
             let fpSrc = `${fdDwStorage}/${v.id}.json`
             let fpTar = `${fd}/${v.id}.json`
-            fsCopyFile(fpSrc, fpTar)
+            chkFsResult(fsCopyFile(fpSrc, fpTar), 'failed to copy result file')
 
         }
 
@@ -456,13 +481,13 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
     let funAfterStart = async() => {
 
-        fsCleanFolder(fdResultTemp)
+        chkFsResult(fsCleanFolder(fdResultTemp), 'failed to clean fdResultTemp')
 
     }
 
     let funBeforeEnd = async() => {
 
-        fsCleanFolder(fdResultTemp)
+        chkFsResult(fsCleanFolder(fdResultTemp), 'failed to clean fdResultTemp')
 
     }
 

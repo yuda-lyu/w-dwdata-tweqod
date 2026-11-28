@@ -110,6 +110,21 @@ ev.on('change', (msg) => {
 
 ## Breaking changes
 
+### The default processing functions report file operation errors instead of treating them as success
+Applies to the release after 1.0.93.
+
+- **Before**: the default `funDownload`, `funAdd`, `funModify` and `funRemove`, and the cleaning of `fdResultTemp`, ignored the `{ error }` returned by the `wsemi` file functions. A failed copy, clean or delete (for example a missing source file or a locked file) was reported as success: the item went into `fdDwCurrent` and was never processed again. If copying `fdDwCurrent` to `fdDwAttime` failed, older items could be judged as removed and their results deleted.
+- **After**: a failure throws an `Error` with a fixed message that contains no path and no original error text. `code` is set when the original error has a system error code such as `EPERM`.
+  - `funRemove`, `funAdd`, `funModify`: the item emits an `error` event, is listed in `failed` and in the `warn` event `fail-items-stage-main`, is not applied to `fdDwCurrent`, and is processed again in the next round.
+  - `funDownload`, and the cleaning of `fdResultTemp` at the start of a round: the round is canceled (`msgCancel`) and `fdDwCurrent` is not changed.
+  - The cleaning of `fdResultTemp` at the end of a round: only an `error` event; the successful items are still applied to `fdDwCurrent`.
+- Messages: `failed to create result folder`, `failed to clean result folder`, `failed to copy result file`, `failed to backup result folder`, `failed to delete result folder`, `failed to clean fdDwAttime`, `failed to copy fdDwCurrent to fdDwAttime`, `failed to clean fdResultTemp`.
+- The default `funModify` backs up the old result folder to `fdResultTemp` only when it exists.
+- **Migration**:
+  - If `fdResultTemp` is a file, a symbolic link or a junction, every round is now canceled. Use a real folder.
+  - If a result item folder `fdResult/<id>` is a file, a symbolic link or a junction, the default `funAdd` and `funModify` now report that item as failed.
+  - A custom `funDownload` used with the default `funAdd` or `funModify` must write `fdDwStorage/<id>.json`. Items without that file are now reported as failed (before: reported as success with no result file).
+
 ### One failing item no longer cancels the round; only successful items go into `fdDwCurrent`
 Applies to the release after 1.0.91 (with `w-dwdata-builder` 1.1.46 and `w-data-scheduler` 1.0.77 or later).
 
