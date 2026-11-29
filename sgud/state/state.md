@@ -16,15 +16,19 @@
 - R-ERR-01～03 已做;行為由依賴提供,`src` 未另改。
 - 自訂 `funDownload` 而未逐項以 `<id>.json` 存放於 `fdDwAttime` 者:有失敗項之輪,成功項亦不搬入 `fdDwCurrent`(builder 發 `warn` 事件 `move-data-to-current`),下輪重新處理(依 builder 原始碼,本庫未另測)。
 
-## 3. 預設處理函數之檔案錯誤與結果路徑(R-FSE-01～06)
+## 3. 預設處理函數之檔案錯誤與結果路徑(R-FSE-01～08)
 
-- R-FSE-01～06 已做;對外行為改變見 README〈Breaking changes〉。
-- 建構期 `fsCreateFolder` 6 處(`fdDwStorage`、`fdDwAttime`、`fdDwCurrent`、`fdResult`、`fdTaskCpActualSrc`、`fdTaskCpSrc`)不檢查回傳(不在 R-FSE-01 範圍)。實測各路徑被檔案占用時:前 4 者於下載或逐項處理階段以錯誤或取消呈現;**任務狀態 2 夾(`fdTaskCp*`)無任何錯誤,各項照列成功而任務狀態未寫出**(依賴之任務狀態寫入亦不回報失敗),待裁示。
+- R-FSE-01～08 已做;對外行為改變見 README〈Breaking changes〉。名稱、包含關係、實體資料夾與 `{ error }` 轉拋錯之判定用 `wsemi`(本庫不另寫);本庫保留之 `getNoEntryResult` 理由見 R-FSE-04。
+- 建構期 `fsCreateFolder` 6 處(`fdDwStorage`、`fdDwAttime`、`fdDwCurrent`、`fdResult`、`fdTaskCpActualSrc`、`fdTaskCpSrc`)不檢查回傳(不在 R-FSE-01 範圍)。各路徑被檔案占用時:前 4 者於下載或逐項處理階段以錯誤或取消呈現;任務狀態 2 夾使工廠函數回傳之 Promise reject(R-FSE-08)。
+- 任務紀錄檔 `fpHash.json` 內容非 JSON 物件或無法寫入時,需要它之各項於處理函數執行後列 `failed`(`failed to update task state`),每輪如此直到修復(依賴行為;README〈Breaking changes〉已載,本庫無專案測試)。
+- README 範例以 `.catch` 只印出錯誤後續用回傳值,建構被 reject 時該寫法會再拋 `TypeError`(既有寫法,未改)。
+- 缺口:含 NUL 字元之資料夾選項於逐項判定即拒收——`fdDwStorage` 者各項列 `failed`(改前取消本輪)、`fdResult` 者訊息為 `invalid id for result folder`(改前 `failed to create result folder`),待裁示。
+- 缺口(既有,未修):預設 `funDownload` 以一般物件建字典,主鍵值 `constructor`、`toString` 使本輪取消,`__proto__` 不入清單(回饋已記)。
 - 預設 `funAdd`、`funModify` 寫入新結果失敗時舊結果保留;刪除舊檔失敗時新結果已寫入、部分舊檔可能殘留,下輪重試。`fdResult/<id>/<id>.json` 若為資料夾(本庫不會產生),寫入失敗、該項每輪失敗直到移除。
 - 選項 `fdResultTemp` 已移除,傳入即忽略(R-FSE-06)。
 
 ## 4. 依賴與測試
 
-- 依賴:`w-dwdata-builder` ^1.1.47、`wsemi` ^1.9.84;`w-package-tools` ^1.1.32(devDependencies)。
-- 測試:`npm test`(6 檔 114 案,其中符號連結 3 案於無建立權限之 Windows 略過;冒號 25 案僅於 Windows 執行);`src/WDwdataTweqod.mjs` 之預設處理函數改動,跑 `unit-fsError`、`unit-retry`、`unit-levelLimit`、`unit-srLog`、`unit-once`、`unit-multi`(皆非瀏覽器,全跑)。最近一次驗證 2026-11-29(版本 1.0.95,未發布本輪改動)。
+- 依賴:`w-dwdata-builder` ^1.1.49(實裝帶 `w-data-scheduler` 1.0.80)、`wsemi` ^1.9.86;`w-package-tools` ^1.1.32(devDependencies)。
+- 測試:`npm test`(6 檔 184 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔冒號與禁用字元、磁碟代號相對路徑、掛載點型目錄連結〕於其他平台略過,平台判定另以注入 `process.platform` 之案驗之);`src/WDwdataTweqod.mjs` 之預設處理函數改動,跑 `unit-fsError`、`unit-retry`、`unit-levelLimit`、`unit-srLog`、`unit-once`、`unit-multi`(皆非瀏覽器,全跑)。最近一次驗證 2026-11-29(版本 1.0.97,本輪改動未發布)。
 - 回饋與提案見 `sgud/feedback/feedback.md`。

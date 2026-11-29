@@ -105,6 +105,24 @@ ev.on('change', (msg) => {
 
 ## Breaking changes
 
+### More item ids are invalid on Windows, and `wsemi` 1.9.86 changes how links and unusable folders are handled
+Applies to the release after 1.0.97 (requires `wsemi` 1.9.86 and `w-dwdata-builder` 1.1.49 or later).
+
+- **Item `id` on Windows**: besides `:`, an `id` containing `<`, `>`, `"`, `|`, `?`, `*` or a control character (U+0001 to U+001F) is now invalid. Such an item is handled like any other invalid `id`: the default `funDownload` writes no file for it, the default `funRemove`, `funAdd` and `funModify` report it as failed with `invalid id for result folder` without touching any file, and the other items are processed as usual. Before: the default `funDownload` threw while writing such an item and canceled the whole round, and the default `funRemove` reported it as removed. On other platforms these characters are still allowed. A custom `funAdd` or `funModify` used with the default `funDownload` now receives such an item, without an `fdDwStorage/<id>.json` file.
+- **Mount-point type folder links on Windows** (a junction whose target is written as a `\\?\Volume{...}\` path and resolves outside the folder that contains the junction) are no longer treated as folders:
+  - `fdResult/<id>` of this type: the default `funAdd` and `funModify` report the item as failed with `failed to create result folder`, and the default `funRemove` with `failed to delete result folder`. The link and its target are not changed (before: the link was treated as a real folder).
+  - Such a link inside `fdResult/<id>`: the default `funAdd` and `funModify` remove only the link itself.
+  - `fdDwAttime` or `fdDwCurrent` of this type: the default `funDownload` cancels the round with `failed to clean fdDwAttime` or `failed to copy fdDwCurrent to fdDwAttime`.
+- **Task state folders** (from `w-data-scheduler` 1.0.80): if `fdTaskCpActualSrc` or `fdTaskCpSrc` cannot be used as a folder (for example, a file is at that path), creating the downloader fails: the promise returned by `WDwdataTweqod` rejects with `invalid fdTaskCpActualSrc: can not be created or used as a folder` or `invalid fdTaskCpSrc: can not be created or used as a folder`, no event object is returned and nothing is downloaded. Before: items were processed and reported as successful although the task state was not written.
+- **Task record files**: if the record file `fpHash.json` in a task state folder is not a JSON object or cannot be written, each item that needs it is listed in `failed` with `failed to update task state` after its function has run, in every round until the file is fixed. Before: such errors were ignored.
+- **Smaller differences**:
+  - When `fdResult/<id>` is a junction whose target is missing, is a file, or is the junction itself, the error `failed to create result folder` no longer has a `code`.
+  - When a data file in `fdDwCurrent` is a hard link to another file, updating that item no longer changes the other file.
+  - A folder option containing a NUL character is now rejected by the item checks: for `fdDwStorage`, the items are reported as failed instead of the round being canceled; for `fdResult`, they are reported with `invalid id for result folder`.
+  - With `timeToleranceRemove` greater than 0, an item whose `id` cannot be a file name is listed in `failed` with `failed to update task state` even when a custom `funAdd` or `funRemove` succeeds.
+  - An error while copying or deleting a file of `fdDwCurrent` at the end of a round now has the message `failed to copy data file to fdDwCurrent` or `failed to delete data file from fdDwCurrent`.
+- **Migration**: on Windows, use item ids without these characters; use real folders for `fdDwAttime`, `fdDwCurrent` and `fdResult/<id>`; make sure the task state paths are folders, delete a damaged `fpHash.json`, and handle the rejection of `WDwdataTweqod`.
+
 ### On Windows, an item `id` must not contain a colon
 Applies to the release after 1.0.95.
 

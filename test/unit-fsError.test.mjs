@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import util from 'util'
 import crypto from 'crypto'
+import { spawnSync } from 'child_process'
 import { mock } from 'node:test'
 import _ from 'lodash-es'
 import w from 'wsemi'
@@ -13,8 +14,10 @@ import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
 //1. 逐項函數(預設funRemove、funAdd、funModify)拋錯: 該項列failed、不進fdDwCurrent, 下輪重試, 排除原因後成功
 //2. 階段函數(預設funDownload)拋錯: 取消本輪, 不逐項處理, fdDwCurrent維持前次內容
 //3. 選項fdResultTemp已移除(R-FSE-06): 傳入即忽略, 不建立、不清空、不寫入, 指向檔案或連結亦不影響本輪
-//4. 預設funRemove對fdResult/<id>(R-FSE-04): 該路徑無任何項目(lstat回報ENOENT、ENOTDIR)視為已刪除、列成功; 實體資料夾刪除之; 其他(檔案、符號連結、目錄連結, 含目標已不存在者, 及無法讀取者)列failed, 不刪除亦不跟隨連結
-//5. 預設處理函數之主鍵值(R-FSE-05): 字串化後須為單一名稱(非空、非'.'與'..'、不含'/'、反斜線與NUL, Windows另不得含冒號)且<資料夾>/<id>嚴格位於該資料夾內; 不符者預設funDownload不寫其檔, 逐項函數列failed(固定訊息, 不帶主鍵值), 不動任何檔案
+//4. 預設funRemove對fdResult/<id>(R-FSE-04): 該路徑無任何項目(lstat回報ENOENT、ENOTDIR)視為已刪除、列成功; 實體資料夾刪除之; 其他(檔案、符號連結、目錄連結, 含掛載點型目錄連結與目標已不存在者, 及無法讀取者)列failed, 不刪除亦不跟隨連結
+//5. 預設處理函數之主鍵值(R-FSE-05): 字串化後須為單一名稱(wsemi之isFileName, 依process.platform: 非空、非'.'與'..'、不含'/'、反斜線與NUL, Windows另不得含冒號、Windows檔名不允許之字元與控制字元)且<資料夾>/<id>嚴格位於該資料夾內(wsemi之isPathInside); 不符者預設funDownload不寫其檔, 逐項函數列failed(固定訊息, 不帶主鍵值), 不動任何檔案, 本輪不取消
+//6. 預設funAdd與funModify清除舊結果(R-FSE-03)時, 非實體資料夾之項目(檔案、連結、掛載點型目錄連結)只移除本身; 掛載點型目錄連結作為結果資料夾時不視為資料夾
+//7. 任務狀態夾(fdTaskCpActualSrc、fdTaskCpSrc)無法建立或使用時(R-FSE-08, 由依賴w-data-scheduler於建構時判定): 本庫工廠函數回傳之Promise以固定訊息(不帶路徑)reject, 不呼叫funDownload、不建立事件流程
 //各失敗原因以真實檔案系統狀況製造(來源檔不存在、目的位置被檔案占用、結果位置為連結); 難以決定性製造者(刪除、寫入或讀取被拒)以fs之替身對指定路徑拋出系統錯誤
 describe('fsError', function() {
 
@@ -206,7 +209,8 @@ describe('fsError', function() {
     }
 
     afterEach(function() {
-        _.each(mocks.splice(0), (m) => {
+        //同一函數有多個替身時後建者包著先建者, 須反序還原
+        _.each(mocks.splice(0).reverse(), (m) => {
             m.restore()
         })
     })
@@ -620,12 +624,14 @@ describe('fsError', function() {
 
     it('test fsError: 預設funRemove無法讀取結果位置(stat與lstat遭拒)時, 該項列failed且帶code, 結果保留, 排除後下輪成功', async () => {
         let { fds, a, b, fp } = await setupAB('removeUnknown')
-        let ms = mockFail('statSync', 0, fp, 'EACCES', 1)
-        let ml = mockFail('lstatSync', 0, fp, 'EACCES', 1)
+        let ms = mockFail('statSync', 0, fp, 'EACCES')
+        let ml = mockFail('lstatSync', 0, fp, 'EACCES')
 
         let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('remove', idA) }))
-        assert.strict.deepEqual([ms.hit(), ml.hit()], [1, 1], '兩替身須實際被呼叫')
+        assert.ok(ms.hit() >= 1 && ml.hit() >= 1, '兩替身須實際被呼叫')
+        ms.restore()
+        ml.restore()
         assert.strict.deepEqual(r1.evs, evsItemFail('remove', idA, 'failed to delete result folder'))
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to delete result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
         let s = util.inspect(r1.errs[0])
@@ -898,36 +904,139 @@ describe('fsError', function() {
         assert.strict.deepEqual(r3.result, { ...getRes(eqs2[1]), ...keep })
     })
 
-    it('test fsError: 主鍵值判定(isItemName)於Windows拒含冒號者, 其他平台容許; 其餘條件各平台相同', async () => {
-        let { default: isItemName } = await import('../src/isItemName.mjs')
-        let fd = `${fdRoot}/isItemName/fd`
-        let idsColon = ['sub:name', '114103::$INDEX_ALLOCATION', '114103.json:s', 'C:', ':x']
-        let idsGood = ['114101', 114105, '..name', 'ab..cd', '114.106']
-        let idsBad = ['', '.', '..', 'sub/name', 'sub\\name', `sub${String.fromCharCode(0)}name`]
-        let chk = (ids, platform) => ids.map((id) => isItemName(fd, id, platform))
-        _.each(['linux', 'darwin'], (platform) => {
-            assert.strict.deepEqual(chk(idsColon, platform), idsColon.map(() => true))
+    //withPlatform, 以注入之process.platform執行fun, 結束後還原; 主鍵值判定於呼叫當下依process.platform套用平台規則
+    let withPlatform = async (platform, fun) => {
+        let desc = Object.getOwnPropertyDescriptor(process, 'platform')
+        Object.defineProperty(process, 'platform', { ...desc, value: platform })
+        try {
+            return await fun()
+        }
+        finally {
+            Object.defineProperty(process, 'platform', desc)
+        }
+    }
+
+    //chr, 由字碼組字元, 使原始碼不含控制字元
+    let chr = (n) => String.fromCharCode(n)
+
+    //idsWinOnly, 只有Windows規則不收之主鍵值: 冒號、Windows檔名不允許之字元與控制字元0x01、0x1F; 各項字串互異, 不含可指向他項之寫法
+    let idsWinOnly = ['w1:a', 'w2<a', 'w3>a', 'w4"a', 'w5|a', 'w6?a', 'w7*a', `w8${chr(1)}a`, `w9${chr(31)}a`]
+
+    //platforms, 平台對idsWinOnly之預期: refused為true時由名稱判定拒收
+    let platforms = [
+        { platform: 'win32', refused: true },
+        { platform: 'linux', refused: false },
+        { platform: 'darwin', refused: false },
+    ]
+
+    _.each(platforms, ({ platform, refused }) => {
+        let expectName = refused ? '拒收' : '收下'
+
+        it(`test fsError: 注入平台${platform}時, 預設funRemove對只有Windows規則不收之主鍵值一律${expectName}, 本輪不取消`, async () => {
+            let { fds } = initNested(`pf-remove-${platform}`)
+            let good = getEq(idB, '10.2')
+            _.each(idsWinOnly, (id, k) => {
+                writeCurrent(fds, `bad${k}`, { id, hash: `old${k}` })
+            })
+
+            //下載數據只含正常項, 各特殊項判定刪除; 結果資料夾皆不存在
+            let r = await withPlatform(platform, () => runCapture(fds, { funDownload: funDownloadListed(fds, [getRec(good)], [good]) }))
+            assert.strict.deepEqual(r.res.msgCancel, '')
+            assert.strict.deepEqual(r.res.success.add, [idB])
+            let msgs = r.errs.map((e) => e.message)
+            if (refused) {
+                assert.strict.deepEqual(msgs, idsWinOnly.map(() => 'invalid id for result folder'))
+                assert.strict.deepEqual(_.sortBy(r.res.failed.map((v) => v.id)), _.sortBy(idsWinOnly))
+            }
+            else {
+                //通過名稱判定後之結果依實際檔案系統(無項目者列成功), 只斷言非由名稱判定拒收
+                assert.strict.deepEqual(msgs.filter((m) => m === 'invalid id for result folder'), [])
+                assert.strict.deepEqual(r.res.success.remove.length + r.res.failed.length, idsWinOnly.length)
+            }
         })
-        assert.strict.deepEqual(chk(idsColon, 'win32'), idsColon.map(() => false))
-        _.each(['win32', 'linux'], (platform) => {
-            assert.strict.deepEqual(chk(idsGood, platform), idsGood.map(() => true))
-            assert.strict.deepEqual(chk(idsBad, platform), idsBad.map(() => false))
+
+        _.each([['add', 'funAdd'], ['modify', 'funModify']], ([mode, nameFun]) => {
+            it(`test fsError: 注入平台${platform}時, 預設${nameFun}對只有Windows規則不收之主鍵值一律${expectName}, 本輪不取消, 他項照常`, async () => {
+                let { fds } = initNested(`pf-${mode}-${platform}`)
+                let good = getEq(idB, '10.2')
+                if (mode === 'modify') {
+                    _.each(idsWinOnly, (id, k) => {
+                        writeCurrent(fds, `bad${k}`, { id, hash: `old${k}` })
+                    })
+                    writeCurrent(fds, idB, { id: idB, hash: 'old' })
+                }
+                //通過名稱判定者會建立結果資料夾, 以替身令其一律失敗, 不依賴實際檔案系統對各字元之處置
+                let mk = idsWinOnly.map((id) => mockFail('mkdirSync', 0, `${fds.fdResult}/${id}`, 'EPERM'))
+                let recs = [...idsWinOnly.map((id, k) => ({ id, hash: `new${k}` })), getRec(good)]
+
+                let r = await withPlatform(platform, () => runCapture(fds, { funDownload: funDownloadListed(fds, recs, [good]) }))
+                assert.strict.deepEqual(r.res.msgCancel, '')
+                assert.strict.deepEqual(r.res.success[mode], [idB])
+                assert.strict.deepEqual(r.res.failed.map((v) => [v.id, v.mode]), idsWinOnly.map((id) => [id, mode]))
+                let msg = refused ? 'invalid id for result folder' : 'failed to create result folder'
+                assert.strict.deepEqual(r.errs.map((e) => e.message), idsWinOnly.map(() => msg))
+                assert.strict.deepEqual(mk.map((m) => m.hit()), idsWinOnly.map(() => (refused ? 0 : 1)))
+                assert.strict.deepEqual(fs.readFileSync(`${fds.fdResult}/${idB}/${idB}.json`, 'utf8'), JSON.stringify(good))
+            })
         })
-        //未給平台時依本機
-        assert.strict.deepEqual(chk(idsColon, undefined), idsColon.map(() => process.platform !== 'win32'))
+
+        it(`test fsError: 注入平台${platform}時, 預設funDownload對只有Windows規則不收之主鍵值一律${refused ? '不寫其檔而本輪不取消' : '寫其數據檔'}`, async () => {
+            for (let k = 0; k < idsWinOnly.length; k++) {
+                let id = idsWinOnly[k]
+                let { fds } = initNested(`pf-dw-${platform}-${k}`)
+                let good = getEq(idB, '10.2')
+                //寫入數據檔之嘗試以替身記錄並令其失敗, 不依賴實際檔案系統對各字元之處置
+                let m = mockFail('writeFileSync', 0, `${fds.fdDwStorage}/${id}.json`, 'EPERM')
+
+                let r = await withPlatform(platform, () => runCapture(fds, { funDownloadEqs: eqsOf({ id, depth: `1${k}.5` }, good) }))
+                if (refused) {
+                    assert.strict.deepEqual([m.hit(), r.res.msgCancel, r.res.success.add], [0, '', [idB]], `k=${k}`)
+                    assert.strict.deepEqual(r.res.failed, failedOf('add', id), `k=${k}`)
+                }
+                else {
+                    assert.strict.deepEqual([m.hit(), r.res.msgCancel], [1, 'error at proc-callfun-download'], `k=${k}`)
+                }
+                m.restore()
+            }
+        })
     })
 
-    //casesColon, Windows上含冒號之主鍵值(含他項資料夾、他項數據檔之資料流寫法), 非Windows平台冒號為一般字元而略過
-    let casesColon = [
+    it('test fsError: 注入平台時, 各平台皆不收之主鍵值照舊拒收, 皆收之主鍵值照常處理', async () => {
+        let idsBad = ['..', '.', 'sub/name', '../sibling', 'sub\\name', `sub${chr(0)}name`]
+        let idsGood = ['114.106', 'ab..cd', '..name', 114105]
+        for (let { platform } of platforms) {
+            let { fds } = initNested(`pf-base-${platform}`)
+            let eqs = idsGood.map((id, k) => ({ id, depth: `2${k}.5` }))
+            let recs = [...idsBad.map((id, k) => ({ id, hash: `new${k}` })), ...eqs.map(getRec)]
+
+            let r = await withPlatform(platform, () => runCapture(fds, { funDownload: funDownloadListed(fds, recs, eqs) }))
+            assert.strict.deepEqual(r.res.msgCancel, '', platform)
+            assert.strict.deepEqual(r.res.success.add, idsGood, platform)
+            assert.strict.deepEqual(r.res.failed.map((v) => v.id), idsBad, platform)
+            assert.strict.deepEqual(r.errs.map((e) => e.message), idsBad.map(() => 'invalid id for result folder'), platform)
+        }
+    })
+
+    //casesWin, Windows上不得作為名稱之主鍵值: 冒號(含他項資料夾、他項數據檔之資料流寫法)、Windows檔名不允許之字元與控制字元; 非Windows平台皆為一般字元而略過(以注入平台驗之)
+    let casesWin = [
         { tag: 'colon', name: '含冒號', id: 'sub:name' },
         { tag: 'colonDir', name: '為他項資料夾之資料流寫法', id: '114103::$INDEX_ALLOCATION' },
         { tag: 'colonIdx', name: '為他項資料夾之具名索引寫法', id: '114103:$I30:$INDEX_ALLOCATION' },
         { tag: 'colonStream', name: '為他項數據檔之資料流寫法', id: '114103.json:s' },
         { tag: 'colonDrive', name: '為磁碟代號寫法', id: 'C:' },
+        { tag: 'winLt', name: '含小於號', id: 'sub<name' },
+        { tag: 'winGt', name: '含大於號', id: 'sub>name' },
+        { tag: 'winQuote', name: '含雙引號', id: 'sub"name' },
+        { tag: 'winPipe', name: '含直線', id: 'sub|name' },
+        { tag: 'winQuest', name: '含問號', id: 'sub?name' },
+        { tag: 'winStar', name: '含星號', id: 'sub*name' },
+        { tag: 'winCtrl', name: '含控制字元0x01', id: `sub${chr(1)}name` },
+        { tag: 'winTab', name: '含定位字元', id: `sub${chr(9)}name` },
+        { tag: 'winUs', name: '含控制字元0x1F', id: `sub${chr(31)}name` },
     ]
 
-    //setupColon, 他項114103之紀錄與結果已存在且本輪不變; mode非add時另有不符之項與正常項之前次紀錄, 正常項有舊結果
-    let setupColon = (tag, mode, id) => {
+    //setupWin, 他項114103之紀錄與結果已存在且本輪不變; mode非add時另有不符之項與正常項之前次紀錄, 正常項有舊結果
+    let setupWin = (tag, mode, id) => {
         let { base, fds } = initNested(tag)
         let good = getEq(idB, '10.2')
         let stay = getEq('114103', '10.3')
@@ -943,8 +1052,8 @@ describe('fsError', function() {
         return { base, fds, good, stay }
     }
 
-    //expectedColon, 僅正常項之結果改變
-    let expectedColon = (before, mode, good) => {
+    //expectedWin, 僅正常項之結果改變
+    let expectedWin = (before, mode, good) => {
         let expected = { ...before }
         let fdGood = `box/inner/fdResult/${idB}`
         if (mode === 'remove') {
@@ -958,8 +1067,8 @@ describe('fsError', function() {
         return expected
     }
 
-    //currentColon, 不符之項維持前次紀錄, 他項不變
-    let currentColon = (mode, id, good, stay) => {
+    //currentWin, 不符之項維持前次紀錄, 他項不變
+    let currentWin = (mode, id, good, stay) => {
         let r = { [stay.id]: getRec(stay) }
         if (mode !== 'add') {
             r[id] = { id, hash: 'old' }
@@ -971,12 +1080,12 @@ describe('fsError', function() {
     }
 
     _.each([['add', 'funAdd'], ['modify', 'funModify'], ['remove', 'funRemove']], ([mode, nameFun]) => {
-        _.each(casesColon, (c) => {
+        _.each(casesWin, (c) => {
             it(`test fsError: Windows上預設${nameFun}遇主鍵值${c.name}時, 該項列failed且不作用到他項或資料夾外, 其他項照常處理`, async function() {
                 if (process.platform !== 'win32') {
-                    this.skip() //冒號僅於Windows有資料流語意
+                    this.skip() //冒號與禁用字元僅於Windows不可作為名稱, 他平台以注入平台之案驗之
                 }
-                let { base, fds, good, stay } = setupColon(`${c.tag}-${mode}`, mode, c.id)
+                let { base, fds, good, stay } = setupWin(`${c.tag}-${mode}`, mode, c.id)
                 let recs = mode === 'remove' ? [getRec(stay)] : [{ id: c.id, hash: 'new' }, getRec(good), getRec(stay)]
                 let funDownload = funDownloadListed(fds, recs, mode === 'remove' ? [stay] : [good, stay])
 
@@ -992,19 +1101,19 @@ describe('fsError', function() {
                 assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id) }))
                 assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
                 assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: 'invalid id for result folder', code: undefined, cause: undefined, keys: [] }])
-                assert.strict.deepEqual(atEnd, expectedColon(before, mode, good))
-                assert.strict.deepEqual(r.current, currentColon(mode, c.id, good, stay))
+                assert.strict.deepEqual(atEnd, expectedWin(before, mode, good))
+                assert.strict.deepEqual(r.current, currentWin(mode, c.id, good, stay))
             })
         })
     })
 
     _.each([['add', 'funAdd'], ['modify', 'funModify']], ([mode, nameFun]) => {
-        _.each(casesColon, (c) => {
+        _.each(casesWin, (c) => {
             it(`test fsError: Windows上預設funDownload遇主鍵值${c.name}之${mode === 'add' ? '新增' : '變更'}項時不為該項寫任何檔或資料流, 該項由預設${nameFun}列failed, 他項不變`, async function() {
                 if (process.platform !== 'win32') {
-                    this.skip() //冒號僅於Windows有資料流語意
+                    this.skip() //冒號與禁用字元僅於Windows不可作為名稱, 他平台以注入平台之案驗之
                 }
-                let { base, fds, good, stay } = setupColon(`${c.tag}-dw-${mode}`, mode, c.id)
+                let { base, fds, good, stay } = setupWin(`${c.tag}-dw-${mode}`, mode, c.id)
                 let bad = { id: c.id, depth: '10.9' }
 
                 let before = snapTree(base, skipDw)
@@ -1019,7 +1128,7 @@ describe('fsError', function() {
                 assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id) }))
                 assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
                 let expected = {
-                    ...expectedColon(before, mode, good),
+                    ...expectedWin(before, mode, good),
                     [`other/fdDwStorage/${idB}.json`]: JSON.stringify(good),
                     [`other/fdDwStorage/${stay.id}.json`]: JSON.stringify(stay),
                     [`other/fdDwAttime/${idB}.json`]: JSON.stringify(getRec(good)),
@@ -1031,9 +1140,294 @@ describe('fsError', function() {
                 assert.strict.deepEqual(atEnd, expected)
                 //他項數據檔不得被附加資料流(列舉看不到資料流, 故另查)
                 assert.strict.deepEqual([fds.fdDwStorage, fds.fdDwAttime].map((fd) => fs.existsSync(`${fd}/${stay.id}.json:s.json`)), [false, false])
-                assert.strict.deepEqual(r.current, currentColon(mode, c.id, good, stay))
+                assert.strict.deepEqual(r.current, currentWin(mode, c.id, good, stay))
             })
         })
+    })
+
+    it('test fsError: Windows上預設funDownload同一輪之新增與變更混有多個含禁用字元之主鍵值時, 本輪不取消, 各該項列failed, 其他項照常處理', async function() {
+        if (process.platform !== 'win32') {
+            this.skip() //禁用字元僅於Windows不可作為名稱
+        }
+        let { base, fds, good, stay } = setupWin('winMixed', 'modify', 'old<id')
+        let fresh = getEq('114106', '10.6')
+        let badAdds = _.map(casesWin, (c, k) => ({ id: c.id, depth: `30.${k}` }))
+        let bad = { id: 'old<id', depth: '10.9' }
+
+        let before = snapTree(base, skipDw)
+        let atEnd = null
+        let onChange = (msg) => {
+            if (msg.event === 'proc-callfun-beforeEnd' && msg.msg === 'start...') {
+                atEnd = snapTree(base, skipDw)
+            }
+        }
+        //下載數據: 新增(正常1項與casesWin各項)、變更(正常1項與含禁用字元1項)、不變1項(預設funDownload不產生刪除項)
+        let r = await runCapture(fds, { funDownloadEqs: eqsOf(...badAdds, fresh, bad, good, stay), onChange })
+
+        assert.strict.deepEqual(r.res.msgCancel, '')
+        assert.strict.deepEqual(r.res.success, { add: [fresh.id], modify: [idB], remove: [] })
+        let expectFailed = [..._.map(badAdds, (v) => [v.id, 'add']), [bad.id, 'modify']]
+        assert.strict.deepEqual(_.sortBy(_.map(r.res.failed, (v) => [v.id, v.mode]), 0), _.sortBy(expectFailed, 0))
+        assert.strict.deepEqual(r.errs.map((e) => e.message), expectFailed.map(() => 'invalid id for result folder'))
+        assert.strict.deepEqual(_.filter(r.evs, (v) => v.event.startsWith('cancel-stage')), [])
+        let expected = {
+            ...before,
+            [`box/inner/fdResult/${idB}/${idB}.json`]: JSON.stringify(good),
+            [`box/inner/fdResult/${fresh.id}`]: '<folder>',
+            [`box/inner/fdResult/${fresh.id}/${fresh.id}.json`]: JSON.stringify(fresh),
+            [`other/fdDwStorage/${idB}.json`]: JSON.stringify(good),
+            [`other/fdDwStorage/${stay.id}.json`]: JSON.stringify(stay),
+            [`other/fdDwStorage/${fresh.id}.json`]: JSON.stringify(fresh),
+            [`other/fdDwAttime/${idB}.json`]: JSON.stringify(getRec(good)),
+            [`other/fdDwAttime/${stay.id}.json`]: JSON.stringify(getRec(stay)),
+            [`other/fdDwAttime/${fresh.id}.json`]: JSON.stringify(getRec(fresh)),
+            'other/fdDwAttime/bad.json': JSON.stringify({ id: bad.id, hash: 'old' }),
+        }
+        assert.strict.deepEqual(atEnd, expected)
+        assert.strict.deepEqual(r.current, { [bad.id]: { id: bad.id, hash: 'old' }, [idB]: getRec(good), [stay.id]: getRec(stay), [fresh.id]: getRec(fresh) })
+    })
+
+    it('test fsError: 主鍵值含Windows允許之標點、空白、DEL與非ASCII字元時, 預設funDownload寫數據檔且預設funAdd、funModify、funRemove照常處理', async () => {
+        let { fds } = initNested('dw-allowed')
+        let ids = [`a${chr(127)}b`, 'a&b%c#d;e=f+g', 'a[b]c(d)e~f!g', 'a@b^c{d}e,f\'g', '花蓮 縣近海']
+        let getEqs = (depth) => {
+            return ids.map((id, k) => ({ id, depth: `${depth}${k}` }))
+        }
+        let keep = { 'keep/keep.txt': 'keep box/inner/fdResult/keep' }
+
+        let eqs1 = getEqs('1.')
+        let r1 = await run(fds, { funDownloadEqs: eqsOf(...eqs1) })
+        assert.strict.deepEqual([_.sortBy(r1.res.success.add), r1.res.failed], [_.sortBy(ids), []])
+        assert.strict.deepEqual(r1.result, { ...getRes(...eqs1), ...keep })
+
+        let eqs2 = getEqs('2.')
+        let r2 = await run(fds, { funDownloadEqs: eqsOf(...eqs2) })
+        assert.strict.deepEqual([_.sortBy(r2.res.success.modify), r2.res.failed], [_.sortBy(ids), []])
+        assert.strict.deepEqual(r2.result, { ...getRes(...eqs2), ...keep })
+
+        let r3 = await run(fds, { funDownload: funDownloadListed(fds, [getRec(eqs2[0])], [eqs2[0]]) })
+        assert.strict.deepEqual([_.sortBy(r3.res.success.remove), r3.res.failed], [_.sortBy(ids.slice(1)), []])
+        assert.strict.deepEqual(r3.result, { ...getRes(eqs2[0]), ...keep })
+    })
+
+    _.each([
+        ['fdResult', 'invalid id for result folder'],
+        ['fdDwStorage', 'failed to copy result file'],
+    ], ([key, msg]) => {
+        it(`test fsError: Windows上${key}為磁碟代號之相對路徑而<資料夾>/<id>不嚴格位於其內時, 預設處理函數不對該路徑寫入, 該項列failed`, async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //磁碟代號之相對路徑只在Windows
+            }
+            let drive = path.resolve('.').slice(0, 2) //該磁碟之目前目錄即本測試之工作目錄, 故<drive>/<id>落於磁碟根而不在其內
+            assert.ok(path.resolve(drive) !== path.resolve(`${drive}/`), '工作目錄須不為磁碟根')
+            let id = `no-such-item-${process.pid}-${Date.now()}`
+            let fpsRoot = [`${drive}/${id}`, `${drive}/${id}.json`]
+            assert.ok(fpsRoot.every((fp) => !fs.existsSync(fp)), '磁碟根不得有同名項目')
+            //建夾與寫檔至磁碟根之嘗試一律以替身攔下
+            let mk = mockFail('mkdirSync', 0, fpsRoot[0], 'EPERM')
+            let wr = mockFail('writeFileSync', 0, fpsRoot[1], 'EPERM')
+            let fds = initFolders(`driveRel-${key}`)
+
+            let r = await run(fds, { [key]: drive, funDownloadEqs: eqsOf({ id, depth: '10.1' }) })
+            assert.strict.deepEqual(r.res, resOf({ failed: failedOf('add', id) }))
+            assert.strict.deepEqual(r.evs, evsItemFail('add', id, msg))
+            assert.strict.deepEqual([mk.hit(), wr.hit()], [0, 0])
+            assert.strict.deepEqual(fpsRoot.map((fp) => fs.existsSync(fp)), [false, false])
+        })
+    })
+
+    it('test fsError: 主鍵值非字串亦非有限數字(布林)時, 預設funDownload照舊以字串化後之名稱判定而寫其數據檔, 比對階段拒收該值而取消本輪', async () => {
+        let fds = initFolders('typeBool')
+        let bad = { id: true, depth: '10.9' }
+        let good = getEq(idB, '10.2')
+
+        let r = await run(fds, { funDownloadEqs: eqsOf(good, bad) })
+        assert.strict.deepEqual(r.res.msgCancel, 'error at proc-compare')
+        assert.strict.deepEqual(readFiles(fds.fdDwStorage), { [`${idB}.json`]: JSON.stringify(good), 'true.json': JSON.stringify(bad) })
+        assert.strict.deepEqual(r.result, {})
+    })
+
+    //makeMountLink, Windows上建立指向資料夾to之掛載點型目錄連結fp(junction之指向以磁碟區GUID路徑表示; lstat回報為資料夾而非連結, 只有realpathSync.native解得出指向); 建不出即失敗
+    let makeMountLink = (to, fp) => {
+        let abs = path.resolve(to)
+        let r = spawnSync('mountvol', [`${abs.slice(0, 2)}\\`, '/L'], { windowsHide: true, encoding: 'utf8' })
+        let guid = /\\\\\?\\Volume\{[0-9a-fA-F-]+\}\\/.exec(String(r.stdout || ''))
+        assert.ok(guid, '取不到磁碟區GUID路徑')
+        fs.symlinkSync(guid[0] + abs.slice(3), fp, 'junction')
+        let st = fs.lstatSync(fp)
+        assert.ok(st.isDirectory() && !st.isSymbolicLink(), '須建出lstat為資料夾之掛載點型目錄連結')
+    }
+
+    //dropMountLink, 只移除掛載點型目錄連結本身(rmdirSync不進入指向處); 該項目不存在或非連結(目錄項之型別, 掛載點型者亦為連結)時不處理
+    let dropMountLink = (fp) => {
+        let ent = readdirOri(path.dirname(fp), { withFileTypes: true }).find((v) => v.name === path.basename(fp))
+        if (ent && ent.isSymbolicLink()) {
+            fs.rmdirSync(fp)
+        }
+    }
+
+    _.each([['modify', 'funModify'], ['add', 'funAdd']], ([mode, nameFun]) => {
+        it(`test fsError: 預設${nameFun}於結果資料夾為掛載點型目錄連結時, 該項列failed且連結與指向處之內容不變, 移除連結後下輪成功`, async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //掛載點型目錄連結只在Windows
+            }
+            let fds = initFolders(`mount-${mode}`)
+            let a = getEq(idA, '10.1')
+            if (mode === 'modify') {
+                await run(fds, { funDownloadEqs: eqsOf(a) })
+                fs.rmSync(`${fds.fdResult}/${idA}`, { recursive: true })
+            }
+            let fdOut = mkOutside(`mount-${mode}`)
+            fs.writeFileSync(`${fdOut}/${idA}.json`, 'outside same name', 'utf8')
+            let outside = snapTree(fdOut, [])
+            let fp = `${fds.fdResult}/${idA}`
+            makeMountLink(fdOut, fp)
+            let a2 = getEq(idA, '20.1')
+            try {
+                let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a2) })
+                assert.strict.deepEqual(r1.res, resOf({ failed: failedOf(mode, idA) }))
+                assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to create result folder', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(fs.lstatSync(fp).isDirectory(), true)
+                assert.strict.deepEqual(snapTree(fdOut, []), outside)
+
+                dropMountLink(fp)
+                let r2 = await run(fds, { funDownloadEqs: eqsOf(a2) })
+                assert.strict.deepEqual(r2.res, resOf({ [mode]: [idA] }))
+                assert.strict.deepEqual(snapTree(fp, []), { [`${idA}.json`]: JSON.stringify(a2) })
+                assert.strict.deepEqual(snapTree(fdOut, []), outside)
+            }
+            finally {
+                dropMountLink(fp)
+            }
+        })
+    })
+
+    it('test fsError: 預設funRemove於結果位置為掛載點型目錄連結時, 該項列failed且連結與指向處之內容不變, 移除連結後下輪成功', async function() {
+        if (process.platform !== 'win32') {
+            this.skip() //掛載點型目錄連結只在Windows
+        }
+        let { fds, a, b, fp } = await setupAB('mount-remove')
+        let fdOut = mkOutside('mount-remove')
+        let outside = snapTree(fdOut, [])
+        fs.rmSync(fp, { recursive: true })
+        makeMountLink(fdOut, fp)
+        try {
+            let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+            assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('remove', idA) }))
+            assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to delete result folder', code: undefined, cause: undefined, keys: [] }])
+            assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
+            assert.strict.deepEqual(fs.lstatSync(fp).isDirectory(), true)
+            assert.strict.deepEqual(snapTree(fdOut, []), outside)
+
+            dropMountLink(fp)
+            let r2 = await run(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+            assert.strict.deepEqual(r2.res, resOf({ remove: [idA] }))
+            assert.strict.deepEqual(snapTree(fdOut, []), outside)
+        }
+        finally {
+            dropMountLink(fp)
+        }
+    })
+
+    _.each([
+        ['fdDwAttime', 'failed to clean fdDwAttime'],
+        ['fdDwCurrent', 'failed to copy fdDwCurrent to fdDwAttime'],
+    ], ([key, msg]) => {
+        it(`test fsError: ${key}為掛載點型目錄連結時, 預設funDownload取消本輪, 指向處之內容與結果不變`, async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //掛載點型目錄連結只在Windows
+            }
+            let fds = initFolders(`mount-${key}`)
+            let a = getEq(idA, '10.1')
+            await run(fds, { funDownloadEqs: eqsOf(a) })
+            let result = readFiles(fds.fdResult)
+            //資料夾實體移至他層, 原路徑改為指向它之掛載點型目錄連結
+            let fp = fds[key]
+            let fdReal = `${fdRoot}/mount-${key}/elsewhere/real`
+            fs.mkdirSync(path.dirname(fdReal))
+            fs.renameSync(fp, fdReal)
+            let real = snapTree(fdReal, [])
+            makeMountLink(fdReal, fp)
+            try {
+                let r = await run(fds, { funDownloadEqs: eqsOf(getEq(idA, '20.1'), getEq(idB, '10.2')) })
+                assert.strict.deepEqual(r.res, resOf({ msgCancel: 'error at proc-callfun-download' }))
+                assert.strict.deepEqual(r.evs, evsCancelDownload(msg))
+                assert.strict.deepEqual(snapTree(fdReal, []), real)
+                assert.strict.deepEqual(r.result, result)
+            }
+            finally {
+                dropMountLink(fp)
+            }
+        })
+    })
+
+    _.each(['fdTaskCpActualSrc', 'fdTaskCpSrc'], (key) => {
+        it(`test fsError: ${key}之路徑被檔案占用時, 建構即以固定訊息reject, 不下載且不建立事件流程, 數據與結果不變, 排除後可建構並處理`, async () => {
+            let fds = initFolders(`task-${key}`)
+            let a = getEq(idA, '10.1')
+            await run(fds, { funDownloadEqs: eqsOf(a) })
+            fs.rmSync(fds[key], { recursive: true })
+            fs.writeFileSync(fds[key], 'occupied', 'utf8')
+            let a2 = getEq(idA, '20.1')
+            let nDw = 0
+            let funDownloadEqs = async () => {
+                nDw++
+                return [a2]
+            }
+            let logs = []
+            let keep = (o) => logs.push(o)
+            let before = snapTree(`${fdRoot}/task-${key}`, [])
+
+            //對外形態: 呼叫不同步拋錯, 回傳之Promise被reject; 訊息固定而不帶路徑
+            let pm = WDwdataTweqod('test-token', { ...fds, useShowLog: false, srLog: { info: keep, warn: keep, error: keep }, funDownloadEqs })
+            assert.ok(pm instanceof Promise)
+            let err = await pm.then(() => null, (e) => e)
+            assert.ok(err instanceof Error, '須reject')
+            assert.strict.deepEqual(pickErr(err), { msg: `invalid ${key}: can not be created or used as a folder`, code: undefined, cause: undefined, keys: [] })
+
+            //沒有事件流程: 觀察窗內不呼叫funDownload、不紀錄; fdDwCurrent與其他資料夾逐項不變
+            await new Promise((resolve) => setTimeout(resolve, 100))
+            assert.strict.deepEqual([nDw, logs], [0, []])
+            assert.strict.deepEqual(snapTree(`${fdRoot}/task-${key}`, []), before)
+
+            fs.unlinkSync(fds[key])
+            let r2 = await run(fds, { funDownloadEqs })
+            assert.strict.deepEqual(r2.res, resOf({ modify: [idA] }))
+            assert.strict.deepEqual(r2.result, getRes(a2))
+        })
+    })
+
+    it('test fsError: 預設funModify清除舊結果時, 結果資料夾內之掛載點型目錄連結只移除連結本身(不遞迴刪除), 指向處之內容不變', async function() {
+        if (process.platform !== 'win32') {
+            this.skip() //掛載點型目錄連結只在Windows
+        }
+        let { fds, fd } = await setupOld('mount-inner')
+        let fdOut = mkOutside('mount-inner')
+        let outside = snapTree(fdOut, [])
+        let fp = `${fd}/mnt`
+        makeMountLink(fdOut, fp)
+        //recursives, 記錄對該連結之遞迴刪除呼叫
+        let recursives = []
+        let rmOri = fs.rmSync
+        let m = mock.method(fs, 'rmSync', function(...args) {
+            if (path.resolve(String(args[0])) === path.resolve(fp) && args[1]?.recursive) {
+                recursives.push(args[0])
+            }
+            return rmOri.apply(this, args)
+        })
+        mocks.push({ restore: () => m.mock.restore() })
+        try {
+            let a2 = getEq(idA, '20.1')
+            let r1 = await run(fds, { funDownloadEqs: eqsOf(a2) })
+            assert.strict.deepEqual(r1.res, resOf({ modify: [idA] }))
+            assert.strict.deepEqual(snapTree(fd, []), { [`${idA}.json`]: JSON.stringify(a2) })
+            assert.strict.deepEqual(recursives, [])
+            assert.strict.deepEqual(snapTree(fdOut, []), outside)
+        }
+        finally {
+            m.mock.restore()
+            dropMountLink(fp)
+        }
     })
 
     //setupOld, 第1輪新增idA後, 於其結果資料夾另放舊檔(含非utf8位元組)與子資料夾

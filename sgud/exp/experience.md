@@ -38,3 +38,19 @@
 
 - 建構器一律以自身之包裝函數向排程器傳 `funAfterStart`、`funBeforeEnd`,故本庫不提供這兩個函數時 `proc-callfun-afterStart`、`proc-callfun-beforeEnd` 事件照常發出(`w-dwdata-builder` 1.1.47)。
 - 驗「不建立預設資料夾」:原預設為相對工作目錄之路徑,測試以 `process.chdir` 至空夾具(其他路徑改絕對路徑)觀察,避免動到本庫根之既有資料夾;修前紅亦以鏡像根為工作目錄跑,改前程式之相對預設落在鏡像根內。
+
+## 7. 名稱、包含關係與資料夾判定改用 wsemi(2026-11-29,排程第 725、728、731 項下游,R-FSE-05、R-FSE-07、R-FSE-08)
+
+- **升級依賴前先把舊版相依整份留作對拍基準**:`wsemi`、`w-dwdata-builder`、`w-data-scheduler` 之 `src`(`wsemi` 另含其 `node_modules`)複製到鏡像根之 `node_modules/`,舊 `src` 與舊測試亦放入;裸名匯入自鏡像根向上解析,其餘相依落到本庫。測試以 `import w from 'wsemi'` 取用者走套件之 `main`(`dist/wsemi.umd.js`),只複製 `src` 時須另以 `npm pack wsemi@<舊版>` 取 `dist`。
+- **`isFileName` 只收字串、有限數字與 bigint**,本庫先以樣板字串字串化再傳入,布林、`null` 等主鍵值之行為才與改前相同(比對階段本即拒收該類值)。
+- **升級連帶之行為改變不只明定者**:以整棵夾具樹＋事件＋錯誤＋console 之新舊對拍(情境含工作資料夾為連結、掛載點型連結、被檔案占用、硬連結)找出:任務狀態夾不可用時整輪中止、`fdDwAttime`／`fdDwCurrent` 為掛載點型連結時取消本輪、懸空等連結之結果位置不再帶錯誤碼、`fdDwCurrent` 內硬連結檔不再寫穿。
+- **掛載點型目錄連結**(`mountvol <磁碟>\ /L` 取磁碟區 GUID,`fs.symlinkSync(guid + 其後路徑, fp, 'junction')`,不需系統管理員):`lstat` 回報資料夾、`Dirent.isSymbolicLink()` 為 `true`、`unlinkSync` 回 `EPERM`、`rmdirSync` 只移除連結。Node 24 之 `rmSync` 遞迴刪除亦只移除連結,故「改回以 `lstat` 判資料夾」之變異在結果上看不出,測試須觀察對該連結沒有遞迴刪除呼叫。`wsemi` 之第二道只認「實際位置之上層不等於所在資料夾之實際位置」者,指向目標與連結同在一資料夾者不判出——夾具之指向處須放在他層。
+- **「只失敗一次」之 `fs` 替身會因依賴改變呼叫順序而失效**(新版 `fsIsFolder` 先 `lstat` 後 `stat`):描述「無法讀取」之案改用持續拋錯之替身。同一函數建多個 `mock.method` 替身時,須反序還原。
+- 注入平台:`Object.defineProperty(process, 'platform', { ...原描述子, value })`(該屬性 `configurable`),`isFileName` 於呼叫當下讀取;非本機規則下之寫入以替身攔下,斷言不依賴實際檔案系統對各字元之處置。
+- `isPathInside` 在單一名稱已成立時只剩磁碟代號相對路徑(如 `C:` 而工作目錄非磁碟根)與含 NUL 之資料夾寫法有差;前者之測試以替身攔下一切建夾與寫檔,且不設 `fdDwAttime` 版(清空階段會作用於工作目錄)。
+
+## 8. 建構器與排程器升版:任務狀態夾改於建構期拒絕(2026-11-29,`w-dwdata-builder` 1.1.49、`w-data-scheduler` 1.0.80,R-FSE-08)
+
+- 建構期拒絕之對外形態:本庫工廠函數是 `async`,呼叫不同步拋錯,回傳之 Promise reject;無事件物件、無任何 `srLog` 呼叫。測試先取回傳值確認是 Promise,再取其拒絕原因斷言,之後以短觀察窗確認沒有下載與紀錄(否定斷言)。
+- **README 之破壞性變更要以「已發布版之配置」對「本次最終配置」整批對拍核對**:只比對「本輪改動前後」會漏掉前一輪升版帶來、情境清單沒涵蓋的改變(任務紀錄檔損壞或無法寫入由忽略變為該項失敗,即是補情境後才發現)。作法:`git archive HEAD src` 解到鏡像根,舊版相依(`npm pack` 取舊版、升級前複製之副本)放其 `node_modules/`,同一批情境各跑兩側。
+- 建構器 README 對任務狀態夾之描述仍是排程器 1.0.79 之行為,依賴之行為以實跑為準。
