@@ -30,10 +30,6 @@ describe('once', function() {
         let fdDwCurrent = `./_once_dwCurrent`
         w.fsCleanFolder(fdDwCurrent)
 
-        //fdResultTemp
-        let fdResultTemp = `./_once_resultTemp`
-        w.fsCleanFolder(fdResultTemp)
-
         //fdResult
         let fdResult = `./_once_result`
         w.fsCleanFolder(fdResult)
@@ -88,7 +84,6 @@ describe('once', function() {
             fdDwStorage,
             fdDwAttime,
             fdDwCurrent,
-            fdResultTemp,
             fdResult,
             fdTaskCpActualSrc,
             fdTaskCpSrc,
@@ -119,7 +114,6 @@ describe('once', function() {
             w.fsDeleteFolder(fdDwStorage)
             w.fsDeleteFolder(fdDwAttime)
             w.fsDeleteFolder(fdDwCurrent)
-            w.fsDeleteFolder(fdResultTemp)
             w.fsDeleteFolder(fdResult)
             w.fsDeleteFolder(fdTaskCpActualSrc)
             w.fsDeleteFolder(fdTaskCpSrc)

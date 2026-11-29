@@ -43,10 +43,6 @@ describe('levelLimit', function() {
         w.fsCreateFolder(`${fdDwCurrent}/stray`)
         fs.writeFileSync(`${fdDwCurrent}/stray/ghost.json`, JSON.stringify({ id: 'ghost', hash: 'hash-ghost' }), 'utf8')
 
-        //fdResultTemp
-        let fdResultTemp = `./${tag}_resultTemp`
-        w.fsCleanFolder(fdResultTemp)
-
         //fdResult
         let fdResult = `./${tag}_result`
         w.fsCleanFolder(fdResult)
@@ -116,7 +112,6 @@ describe('levelLimit', function() {
                 fdDwStorage,
                 fdDwAttime,
                 fdDwCurrent,
-                fdResultTemp,
                 fdResult,
                 fdTaskCpActualSrc,
                 fdTaskCpSrc,
@@ -140,7 +135,6 @@ describe('levelLimit', function() {
             w.fsDeleteFolder(fdDwStorage)
             w.fsDeleteFolder(fdDwAttime)
             w.fsDeleteFolder(fdDwCurrent)
-            w.fsDeleteFolder(fdResultTemp)
             w.fsDeleteFolder(fdResult)
             w.fsDeleteFolder(fdTaskCpActualSrc)
             w.fsDeleteFolder(fdTaskCpSrc)

@@ -46,10 +46,6 @@ w.fsCleanFolder(fdDwAttime)
 let fdDwCurrent = `./_dwCurrent`
 w.fsCleanFolder(fdDwCurrent)
 
-//fdResultTemp
-let fdResultTemp = `./_resultTemp`
-w.fsCleanFolder(fdResultTemp)
-
 //fdResult
 let fdResult = `./_result`
 w.fsCleanFolder(fdResult)
@@ -68,7 +64,6 @@ let opt = {
     fdDwStorage,
     fdDwAttime,
     fdDwCurrent,
-    fdResultTemp,
     fdResult,
     fdTaskCpActualSrc,
     fdTaskCpSrc,
@@ -109,6 +104,15 @@ ev.on('change', (msg) => {
 ```
 
 ## Breaking changes
+
+### `fdResultTemp` is removed, and the default processing functions check each `id` and write the new result before removing old ones
+Applies to the release after 1.0.94.
+
+- **`fdResultTemp` is removed**: the folder is no longer created, cleared or written to, and passing `fdResultTemp` is ignored like any other unknown option, so a file or a link at that path does not affect the round. The messages `failed to clean fdResultTemp` and `failed to backup result folder` are no longer used.
+- **Writing results**: the default `funAdd` and `funModify` first write the new `<id>.json` (a temporary file, then rename) and only after that remove the other entries of `fdResult/<id>`; if the new file cannot be written, the old result is kept and the item is reported as failed. There is no backup of the old result.
+- **Item `id`**: the default processing functions require each `id` to be a single name (not empty, not `.` or `..`, and without `/`, `\` or NUL). The default `funRemove`, `funAdd` and `funModify` report an item with any other `id` as failed with `invalid id for result folder` and do not touch any file for it. The default `funDownload` writes no file for such an item but keeps it in the list (its hash is computed from the data string), so those functions report it as failed while the other items are processed as usual.
+- **`funRemove`**: when `fdResult/<id>` exists but is not a real folder (a file, a symbolic link or a junction, including a link whose target is missing), the default `funRemove` now reports the item as failed with `failed to delete result folder` (before: success, with the entry left in place). Nothing is deleted or followed, a path with no entry still counts as removed, and the item stays in `fdDwCurrent` until the entry is removed or replaced by a real folder.
+- **Migration**: remove `fdResultTemp` from the options; the folder it pointed to is no longer used and can be deleted. If the previous result is needed, keep a copy of it in a custom `funModify`.
 
 ### The default processing functions report file operation errors instead of treating them as success
 Applies to the release after 1.0.93.

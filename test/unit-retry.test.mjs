@@ -31,7 +31,7 @@ describe('retry', function() {
     //getFolders, 各測試使用獨立資料夾
     let getFolders = (tag) => {
         let r = {}
-        _.each(['fdTagRemove', 'fdDwStorage', 'fdDwAttime', 'fdDwCurrent', 'fdResultTemp', 'fdResult', 'fdTaskCpActualSrc', 'fdTaskCpSrc'], (k) => {
+        _.each(['fdTagRemove', 'fdDwStorage', 'fdDwAttime', 'fdDwCurrent', 'fdResult', 'fdTaskCpActualSrc', 'fdTaskCpSrc'], (k) => {
             r[k] = `./_retry_${tag}_${k}`
         })
         return r
