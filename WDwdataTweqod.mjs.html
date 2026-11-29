@@ -68,34 +68,15 @@ import fsCopyFolder from 'wsemi/src/fsCopyFolder.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
-import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
+import isFileName from 'wsemi/src/isFileName.mjs'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import WDwdataBuilder from 'w-dwdata-builder/src/WDwdataBuilder.mjs'
 import downloadEqs from './downloadEqs.mjs'
-import isItemName from './isItemName.mjs'
-
-
-//chkFsResult, wsemi之檔案函數(fsCopyFile、fsCleanFolder等)失敗時回傳{ error }而不拋錯, 預設處理函數須檢查回傳, 有error即拋出, 使該項(逐項函數)或本輪(階段函數)判為失敗
-//拋出之錯誤訊息為固定詞彙msg, 不帶路徑、主鍵值與原錯誤訊息; 原錯誤帶系統錯誤碼(如EPERM、EBUSY、ENOSPC)者另設於code
-let chkFsResult = (r, msg) => {
-
-    //check
-    if (!r.error) {
-        return
-    }
-
-    //err
-    let err = new Error(msg)
-    let code = getDiagBriefErr(r.error).errCode
-    if (code !== undefined) {
-        err.code = code
-    }
-
-    throw err
-}
 
 
 //getNoEntryResult, 確認路徑上沒有任何項目, 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 沒有項目(lstat回報ENOENT、ENOTDIR)回傳{}, 有項目或無法確認回傳{ error }
-//以lstatSync判斷(不跟隨連結): wsemi之fsDeleteFolder以statSync跟隨連結, 目標已不存在之連結會被當成不存在而回報成功
+//不以wsemi之fsExists、fsDeleteFolder代替: 兩者於lstat與stat皆遭拒時回報不存在(fsDeleteFolder回成功), 分不出「沒有項目」與「無法確認」
 let getNoEntryResult = (fp) => {
 
     try {
@@ -112,15 +93,22 @@ let getNoEntryResult = (fp) => {
 }
 
 
-//getFdResultItem, 取得主鍵值id之結果資料夾路徑&lt;fdResult>/&lt;id>, id不可作為名稱者(見isItemName)拋出固定訊息之錯誤(不帶主鍵值), 預設funRemove、funAdd、funModify須於任何檔案操作前呼叫
+//getFdResultItem, 取得主鍵值id之結果資料夾路徑&lt;fdResult>/&lt;id>, 預設funRemove、funAdd、funModify須於任何檔案操作前呼叫
+//id字串化後非單一名稱(wsemi之isFileName, 依執行平台之規則)或&lt;fdResult>/&lt;id>不嚴格位於fdResult內(wsemi之isPathInside)者, 拋出固定訊息之錯誤(不帶主鍵值)
 let getFdResultItem = (fdResult, id) => {
 
+    //name
+    let name = `${id}`
+
+    //fd
+    let fd = `${fdResult}/${name}`
+
     //check
-    if (!isItemName(fdResult, id)) {
+    if (!isFileName(name) || !isPathInside(fdResult, fd)) {
         throw new Error('invalid id for result folder')
     }
 
-    return `${fdResult}/${id}`
+    return fd
 }
 
 
@@ -156,7 +144,7 @@ let replaceFile = (fpSrc, fpTar) => {
 }
 
 
-//removeOthers, 刪除資料夾fd內名稱nameKeep以外之項目(資料夾遞迴刪除, 檔案與連結只移除本身而不跟隨); 列舉結果未見nameKeep時不刪任何項目而回傳error; 回傳形式同replaceFile
+//removeOthers, 刪除資料夾fd內名稱nameKeep以外之項目(實體資料夾遞迴刪除, 檔案與連結只移除本身而不跟隨); 列舉結果未見nameKeep時不刪任何項目而回傳error; 回傳形式同replaceFile
 let removeOthers = (fd, nameKeep) => {
 
     try {
@@ -170,8 +158,12 @@ let removeOthers = (fd, nameKeep) => {
         each(names, (name) => {
             if (name !== nameKeep) {
                 let fp = path.join(fd, name)
-                if (fs.lstatSync(fp).isDirectory()) {
+                if (fsIsFolder(fp)) {
                     fs.rmSync(fp, { recursive: true, force: true })
+                }
+                else if (fs.lstatSync(fp).isDirectory()) {
+                    //lstat為資料夾但fsIsFolder不認者(Windows之掛載點型目錄連結, 或無法確認實際位置): rmdirSync只移除該項目本身(非遞迴, 不進入指向處); unlinkSync對此類連結回EPERM
+                    fs.rmdirSync(fp)
                 }
                 else {
                     fs.unlinkSync(fp)
@@ -197,7 +189,7 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 預設之funDownload、funRemove、funAdd、funModify，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload失敗者取消本輪
  *
- * 預設處理函數要求主鍵值id為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL，Windows另不得含冒號)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案
+ * 預設處理函數要求主鍵值id字串化後為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL；Windows另不得含冒號、`&lt;`、`>`、`"`、`|`、`?`、`*`與控制字元)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案，本輪不取消、其他項照常處理
  *
  * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename)，之後才刪除`fdResult/&lt;id>`內其他項目；寫入失敗時舊結果不變
  *
@@ -218,7 +210,7 @@ let removeOthers = (fd, nameKeep) => {
  * @param {Function} [opt.funGetCurrent=null] 輸入已下載數據hash之函數，回傳資料陣列，預設null
  * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，須可重複執行，未給予時自fdDwStorage將`&lt;id>.json`寫入`fdResult/&lt;id>`(暫存檔加rename)，成功後刪除該資料夾內其他項目，預設null
  * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，須可重複執行，未給予時同funAdd之預設處理，預設null
- * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/&lt;id>`資料夾，該路徑沒有任何項目時視為已刪除，有項目但不是實體資料夾(檔案、符號連結、目錄連結)時不刪除且判為失敗，預設null
+ * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/&lt;id>`資料夾，該路徑沒有任何項目時視為已刪除，有項目但不是實體資料夾(檔案、符號連結、目錄連結，含Windows之掛載點型目錄連結)時不刪除且判為失敗，預設null
  * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，預設0，代表不使用
  * @returns {Object} 回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel }(格式見w-dwdata-builder)
  * @example
@@ -467,8 +459,11 @@ let WDwdataTweqod = async(token, opt = {}) => {
         //逐筆偵測與更新
         await pmSeries(eqs, async(v) => {
 
-            //bSave, 主鍵值不可作為數據檔名(見isItemName)之項不寫任何檔, 仍列入清單(雜湊改由字串計算), 由逐項處理函數判為失敗, 不中止本輪
-            let bSave = isItemName(fdDwStorage, v.id) &amp;&amp; isItemName(fdDwAttime, v.id)
+            //name, 主鍵值字串化後之名稱
+            let name = `${v.id}`
+
+            //bSave, 名稱非單一名稱(isFileName)或不嚴格位於fdDwStorage、fdDwAttime內(isPathInside)之項不寫任何檔, 仍列入清單(雜湊改由字串計算), 由逐項處理函數判為失敗, 不中止本輪
+            let bSave = isFileName(name) &amp;&amp; isPathInside(fdDwStorage, `${fdDwStorage}/${name}`) &amp;&amp; isPathInside(fdDwAttime, `${fdDwAttime}/${name}`)
 
             //j
             let j = JSON.stringify(v)
@@ -660,7 +655,7 @@ export default WDwdataTweqod
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Nov 29 2026 15:06:29 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Nov 29 2026 22:54:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
