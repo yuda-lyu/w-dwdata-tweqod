@@ -46,6 +46,7 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>import fs from 'fs'
+import path from 'path'
 import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import reverse from 'lodash-es/reverse.js'
@@ -57,6 +58,7 @@ import isfun from 'wsemi/src/isfun.mjs'
 import ispm from 'wsemi/src/ispm.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
 import haskey from 'wsemi/src/haskey.mjs'
+import str2md5 from 'wsemi/src/str2md5.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsCopyFile from 'wsemi/src/fsCopyFile.mjs'
@@ -91,14 +93,131 @@ let chkFsResult = (r, msg) => {
 }
 
 
+//getNoEntryResult, 確認路徑上沒有任何項目, 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 沒有項目(lstat回報ENOENT、ENOTDIR)回傳{}, 有項目或無法確認回傳{ error }
+//以lstatSync判斷(不跟隨連結): wsemi之fsDeleteFolder以statSync跟隨連結, 目標已不存在之連結會被當成不存在而回報成功
+let getNoEntryResult = (fp) => {
+
+    try {
+        fs.lstatSync(fp)
+    }
+    catch (err) {
+        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+            return {}
+        }
+        return { error: err }
+    }
+
+    return { error: 'path is not a folder' }
+}
+
+
+//isItemName, 主鍵值id字串化後可否作為資料夾fd內之單一項目名稱, 預設處理函數以主鍵值組路徑前須先判定
+//須為單一名稱(非空、非'.'與'..'、不含'/'、反斜線與NUL), 且&lt;fd>/&lt;id>須嚴格位於fd內(以path.relative分段判斷: 非空、非'..'、不以'..'加分隔字元起首、非絕對路徑)
+let isItemName = (fd, id) => {
+
+    //name
+    let name = `${id}`
+
+    //check, 單一名稱
+    if (name === '' || name === '.' || name === '..' || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) {
+        return false
+    }
+
+    //check, 嚴格位於fd內
+    let rel = path.relative(fd, `${fd}/${name}`)
+
+    return rel !== '' &amp;&amp; rel !== '..' &amp;&amp; !rel.startsWith(`..${path.sep}`) &amp;&amp; !path.isAbsolute(rel)
+}
+
+
+//getFdResultItem, 取得主鍵值id之結果資料夾路徑&lt;fdResult>/&lt;id>, id不可作為名稱者(見isItemName)拋出固定訊息之錯誤(不帶主鍵值), 預設funRemove、funAdd、funModify須於任何檔案操作前呼叫
+let getFdResultItem = (fdResult, id) => {
+
+    //check
+    if (!isItemName(fdResult, id)) {
+        throw new Error('invalid id for result folder')
+    }
+
+    return `${fdResult}/${id}`
+}
+
+
+//replaceFile, 以fpSrc之內容取代fpTar: 先複製至同資料夾之暫存檔再rename取代, 任一步失敗時fpTar維持原內容且暫存檔盡力清除; 回傳形式同wsemi之檔案函數而交由chkFsResult檢查
+//不用wsemi之fsWriteTextAtomic: 其寫入utf-8文字, 此處須逐位元組複製; wsemi之fsRenameFile不覆蓋既有檔
+let replaceFile = (fpSrc, fpTar) => {
+
+    //fpTmp
+    let fpTmp = `${fpTar}.${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.tmp`
+
+    //複製至暫存檔再取代
+    let r = fsCopyFile(fpSrc, fpTmp)
+    if (!r.error) {
+        try {
+            fs.renameSync(fpTmp, fpTar)
+        }
+        catch (err) {
+            r = { error: err }
+        }
+    }
+
+    //失敗時清除暫存檔, 清除失敗而殘留者於下次成功寫入時由removeOthers刪除
+    if (r.error) {
+        try {
+            fs.unlinkSync(fpTmp)
+        }
+        catch (err) {
+            //暫存檔未建立或無法刪除
+        }
+    }
+
+    return r
+}
+
+
+//removeOthers, 刪除資料夾fd內名稱nameKeep以外之項目(資料夾遞迴刪除, 檔案與連結只移除本身而不跟隨); 列舉結果未見nameKeep時不刪任何項目而回傳error; 回傳形式同replaceFile
+let removeOthers = (fd, nameKeep) => {
+
+    try {
+
+        //names
+        let names = fs.readdirSync(fd)
+        if (!names.includes(nameKeep)) {
+            return { error: 'new result is not found' }
+        }
+
+        each(names, (name) => {
+            if (name !== nameKeep) {
+                let fp = path.join(fd, name)
+                if (fs.lstatSync(fp).isDirectory()) {
+                    fs.rmSync(fp, { recursive: true, force: true })
+                }
+                else {
+                    fs.unlinkSync(fp)
+                }
+            }
+        })
+
+    }
+    catch (err) {
+        return { error: err }
+    }
+
+    return {}
+}
+
+
 /**
  * 基於檔案之下載台灣氣象署OpenData地震數據與任務建構器
  *
  * 執行階段最新hash數據放置於fdDwAttime，結束前只把本輪處理成功之項更新至fdDwCurrent(全部成功時為完全同步；處理失敗或未處理之項維持前次內容、下輪重試；本輪取消時不更新)，見w-dwdata-builder
  *
- * 執行階段最新數據放置於fdResult，前次數據會另存備份放置於fdResultTemp，於開始時與結束前會將fdResultTemp清空
+ * 執行階段最新數據放置於fdResult。舊版之選項fdResultTemp(暫存資料夾)已移除，傳入即忽略：不建立、不清空，所指之檔案或連結不影響執行
  *
- * 預設之funDownload、funRemove、funAdd、funModify與清空fdResultTemp，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload與開始時清空失敗者取消本輪；結束前清空失敗者僅記錄錯誤事件
+ * 預設之funDownload、funRemove、funAdd、funModify，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload失敗者取消本輪
+ *
+ * 預設處理函數要求主鍵值id為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案
+ *
+ * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename)，之後才刪除`fdResult/&lt;id>`內其他項目；寫入失敗時舊結果不變
  *
  * @param {String} token 輸入氣象署OpenData之API用token字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
@@ -107,7 +226,6 @@ let chkFsResult = (r, msg) => {
  * @param {String} [opt.fdDwStorage='./_dwStorage'] 輸入完整下載數據資料夾字串，預設'./_dwStorage'
  * @param {String} [opt.fdDwAttime='./_dwAttime'] 輸入當前下載供比對hash用之數據資料夾字串，預設'./_dwAttime'
  * @param {String} [opt.fdDwCurrent='./_dwCurrent'] 輸入已下載供比對hash用之數據資料夾字串，預設'./_dwCurrent'
- * @param {String} [opt.fdResultTemp=`./_resultTemp`] 輸入若有變更數據時，儲存前次已下載數據所連動生成數據資料夾字串，預設`./_resultTemp`
  * @param {String} [opt.fdResult=`./_result`] 輸入已下載數據所連動生成數據資料夾字串，預設`./_result`
  * @param {String} [opt.fdTaskCpActualSrc='./_taskCpActualSrc'] 輸入任務狀態之來源端完整資料夾字串，預設'./_taskCpActualSrc'
  * @param {String} [opt.fdTaskCpSrc='./_taskCpSrc'] 輸入任務狀態之來源端資料夾字串，預設'./_taskCpSrc'
@@ -116,9 +234,9 @@ let chkFsResult = (r, msg) => {
  * @param {Function} [opt.funDownloadEqs=null] 輸入自定義下載地震數據函數，回傳資料陣列，預設null
  * @param {Function} [opt.funDownload=null] 輸入當前下載數據hash之函數，回傳資料陣列，預設null
  * @param {Function} [opt.funGetCurrent=null] 輸入已下載數據hash之函數，回傳資料陣列，預設null
- * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，須可重複執行，未給予時清空`fdResult/&lt;id>`後自fdDwStorage複製`&lt;id>.json`至該資料夾，預設null
- * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，須可重複執行，未給予時先備份`fdResult/&lt;id>`(存在時)至`fdResultTemp/&lt;id>`，再同funAdd之預設處理，預設null
- * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/&lt;id>`資料夾，預設null
+ * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，須可重複執行，未給予時自fdDwStorage將`&lt;id>.json`寫入`fdResult/&lt;id>`(暫存檔加rename)，成功後刪除該資料夾內其他項目，預設null
+ * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，須可重複執行，未給予時同funAdd之預設處理，預設null
+ * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/&lt;id>`資料夾，該路徑沒有任何項目時視為已刪除，有項目但不是實體資料夾(檔案、符號連結、目錄連結)時不刪除且判為失敗，預設null
  * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，預設0，代表不使用
  * @returns {Object} 回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel }(格式見w-dwdata-builder)
  * @example
@@ -148,10 +266,6 @@ let chkFsResult = (r, msg) => {
  * let fdDwCurrent = `./_dwCurrent`
  * w.fsCleanFolder(fdDwCurrent)
  *
- * //fdResultTemp
- * let fdResultTemp = `./_resultTemp`
- * w.fsCleanFolder(fdResultTemp)
- *
  * //fdResult
  * let fdResult = `./_result`
  * w.fsCleanFolder(fdResult)
@@ -170,7 +284,6 @@ let chkFsResult = (r, msg) => {
  *     fdDwStorage,
  *     fdDwAttime,
  *     fdDwCurrent,
- *     fdResultTemp,
  *     fdResult,
  *     fdTaskCpActualSrc,
  *     fdTaskCpSrc,
@@ -249,15 +362,6 @@ let WDwdataTweqod = async(token, opt = {}) => {
     }
     if (!fsIsFolder(fdDwCurrent)) {
         fsCreateFolder(fdDwCurrent)
-    }
-
-    //fdResultTemp
-    let fdResultTemp = get(opt, 'fdResultTemp')
-    if (!isestr(fdResultTemp)) {
-        fdResultTemp = `./_resultTemp`
-    }
-    if (!fsIsFolder(fdResultTemp)) {
-        fsCreateFolder(fdResultTemp)
     }
 
     //fdResult
@@ -381,12 +485,30 @@ let WDwdataTweqod = async(token, opt = {}) => {
         //逐筆偵測與更新
         await pmSeries(eqs, async(v) => {
 
-            //先儲存解析後數據至存放完整數據資料夾fdDwStorage
-            let fp = `${fdDwStorage}/${v.id}.json`
-            fs.writeFileSync(fp, JSON.stringify(v), 'utf8')
+            //bSave, 主鍵值不可作為數據檔名(見isItemName)之項不寫任何檔, 仍列入清單(雜湊改由字串計算), 由逐項處理函數判為失敗, 不中止本輪
+            let bSave = isItemName(fdDwStorage, v.id) &amp;&amp; isItemName(fdDwAttime, v.id)
 
-            //計算檔案hash值, 為新hash
-            let hashNew = await fsGetFileBasicHash(fp, { type: 'md5' })
+            //j
+            let j = JSON.stringify(v)
+
+            //hashNew, 完整數據之hash值, 為新hash
+            let hashNew = ''
+            if (bSave) {
+
+                //先儲存解析後數據至存放完整數據資料夾fdDwStorage
+                let fp = `${fdDwStorage}/${v.id}.json`
+                fs.writeFileSync(fp, j, 'utf8')
+
+                //計算檔案hash值
+                hashNew = await fsGetFileBasicHash(fp, { type: 'md5' })
+
+            }
+            else {
+
+                //同檔案內容之md5
+                hashNew = str2md5(j)
+
+            }
 
             //check
             if (haskey(kpHash, v.id)) {
@@ -402,8 +524,10 @@ let WDwdataTweqod = async(token, opt = {}) => {
                     kpHash[v.id].hash = hashNew
 
                     //儲存更新後之新地震hash數據檔案
-                    let fp = `${fdDwAttime}/${v.id}.json`
-                    fs.writeFileSync(fp, JSON.stringify(kpHash[v.id]), 'utf8')
+                    if (bSave) {
+                        let fp = `${fdDwAttime}/${v.id}.json`
+                        fs.writeFileSync(fp, JSON.stringify(kpHash[v.id]), 'utf8')
+                    }
 
                 }
                 else {
@@ -421,8 +545,10 @@ let WDwdataTweqod = async(token, opt = {}) => {
                 }
 
                 //儲存新地震hash數據檔案
-                let fp = `${fdDwAttime}/${v.id}.json`
-                fs.writeFileSync(fp, JSON.stringify(kpHash[v.id]), 'utf8')
+                if (bSave) {
+                    let fp = `${fdDwAttime}/${v.id}.json`
+                    fs.writeFileSync(fp, JSON.stringify(kpHash[v.id]), 'utf8')
+                }
 
             }
 
@@ -464,9 +590,13 @@ let WDwdataTweqod = async(token, opt = {}) => {
     //funRemoveDef
     let funRemoveDef = async(v) => {
 
-        let fd = `${fdResult}/${v.id}`
+        let fd = getFdResultItem(fdResult, v.id)
         if (fsIsFolder(fd)) {
             chkFsResult(fsDeleteFolder(fd), 'failed to delete result folder')
+        }
+        else {
+            //沒有任何項目視為已刪除; 檔案、符號連結、目錄連結(含目標已不存在者)判為失敗, 不刪除亦不跟隨連結(判別同funAdd、funModify: 僅fsIsFolder成立者視為結果資料夾)
+            chkFsResult(getNoEntryResult(fd), 'failed to delete result folder')
         }
 
     }
@@ -474,18 +604,27 @@ let WDwdataTweqod = async(token, opt = {}) => {
         funRemove = funRemoveDef
     }
 
-    //funAddDef
-    let funAddDef = async(v) => {
+    //saveResultItem, 預設funAdd與funModify之寫入: 結果資料夾fd不存在時建立, 先將fdDwStorage之&lt;id>.json寫入成功(暫存檔加rename), 之後才刪除資料夾內其他項目; 寫入失敗時舊結果不變
+    let saveResultItem = (fd, id) => {
 
-        let fd = `${fdResult}/${v.id}`
         if (!fsIsFolder(fd)) {
             chkFsResult(fsCreateFolder(fd), 'failed to create result folder')
         }
-        chkFsResult(fsCleanFolder(fd), 'failed to clean result folder')
 
-        let fpSrc = `${fdDwStorage}/${v.id}.json`
-        let fpTar = `${fd}/${v.id}.json`
-        chkFsResult(fsCopyFile(fpSrc, fpTar), 'failed to copy result file')
+        //寫入新結果
+        let fn = `${id}.json`
+        chkFsResult(replaceFile(`${fdDwStorage}/${fn}`, `${fd}/${fn}`), 'failed to copy result file')
+
+        //刪除舊結果
+        chkFsResult(removeOthers(fd, fn), 'failed to clean result folder')
+
+    }
+
+    //funAddDef
+    let funAddDef = async(v) => {
+
+        let fd = getFdResultItem(fdResult, v.id)
+        saveResultItem(fd, v.id)
 
     }
     if (!isfun(funAdd)) {
@@ -495,47 +634,12 @@ let WDwdataTweqod = async(token, opt = {}) => {
     //funModifyDef
     let funModifyDef = async(v) => {
 
-        //複製舊資料夾(含檔案)至fdResultTemp做暫時備份, fdResultTemp會於funAfterStart清空, 於funBeforeEnd刪除
-        if (true) {
-
-            let fdSrc = `${fdResult}/${v.id}`
-            let fdTar = `${fdResultTemp}/${v.id}`
-            if (fsIsFolder(fdSrc)) { //舊資料夾不存在時(如已被移除)無數據可備份, 不視為失敗
-                chkFsResult(fsCopyFolder(fdSrc, fdTar), 'failed to backup result folder')
-            }
-
-        }
-
-        //複製新檔案至fdResult
-        if (true) {
-
-            let fd = `${fdResult}/${v.id}`
-            if (!fsIsFolder(fd)) {
-                chkFsResult(fsCreateFolder(fd), 'failed to create result folder')
-            }
-            chkFsResult(fsCleanFolder(fd), 'failed to clean result folder')
-
-            let fpSrc = `${fdDwStorage}/${v.id}.json`
-            let fpTar = `${fd}/${v.id}.json`
-            chkFsResult(fsCopyFile(fpSrc, fpTar), 'failed to copy result file')
-
-        }
+        let fd = getFdResultItem(fdResult, v.id)
+        saveResultItem(fd, v.id)
 
     }
     if (!isfun(funModify)) {
         funModify = funModifyDef
-    }
-
-    let funAfterStart = async() => {
-
-        chkFsResult(fsCleanFolder(fdResultTemp), 'failed to clean fdResultTemp')
-
-    }
-
-    let funBeforeEnd = async() => {
-
-        chkFsResult(fsCleanFolder(fdResultTemp), 'failed to clean fdResultTemp')
-
     }
 
     let optBdr = {
@@ -551,8 +655,6 @@ let WDwdataTweqod = async(token, opt = {}) => {
         funRemove,
         funAdd,
         funModify,
-        funAfterStart,
-        funBeforeEnd,
         timeToleranceRemove,
     }
     let ev = await WDwdataBuilder(optBdr)
@@ -576,7 +678,7 @@ export default WDwdataTweqod
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Nov 29 2026 07:44:06 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Nov 29 2026 09:38:55 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
