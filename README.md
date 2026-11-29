@@ -105,6 +105,12 @@ ev.on('change', (msg) => {
 
 ## Breaking changes
 
+### On Windows, an item `id` must not contain a colon
+Applies to the release after 1.0.95.
+
+- On Windows, the default processing functions now also require each `id` to contain no `:`, because a colon has a special meaning in Windows file names. An item with such an `id` is handled like any other invalid `id`: the default `funDownload` writes no file for it, and the default `funRemove`, `funAdd` and `funModify` report it as failed with `invalid id for result folder` without touching any file. On other platforms a colon is still allowed.
+- **Migration**: on Windows, use item ids without `:`.
+
 ### `fdResultTemp` is removed, and the default processing functions check each `id` and write the new result before removing old ones
 Applies to the release after 1.0.94.
 

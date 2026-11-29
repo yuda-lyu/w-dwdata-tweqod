@@ -1,6 +1,6 @@
 {
   "name": "w-dwdata-tweqod",
-  "version": "1.0.95",
+  "version": "1.0.96",
   "main": "dist/w-dwdata-tweqod.umd.js",
   "dependencies": {
     "w-dwdata-builder": "^1.1.47",

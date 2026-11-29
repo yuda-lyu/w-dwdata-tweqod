@@ -24,6 +24,7 @@ import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
 import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
 import WDwdataBuilder from 'w-dwdata-builder/src/WDwdataBuilder.mjs'
 import downloadEqs from './downloadEqs.mjs'
+import isItemName from './isItemName.mjs'
 
 
 //chkFsResult, wsemi之檔案函數(fsCopyFile、fsCleanFolder等)失敗時回傳{ error }而不拋錯, 預設處理函數須檢查回傳, 有error即拋出, 使該項(逐項函數)或本輪(階段函數)判為失敗
@@ -61,25 +62,6 @@ let getNoEntryResult = (fp) => {
     }
 
     return { error: 'path is not a folder' }
-}
-
-
-//isItemName, 主鍵值id字串化後可否作為資料夾fd內之單一項目名稱, 預設處理函數以主鍵值組路徑前須先判定
-//須為單一名稱(非空、非'.'與'..'、不含'/'、反斜線與NUL), 且<fd>/<id>須嚴格位於fd內(以path.relative分段判斷: 非空、非'..'、不以'..'加分隔字元起首、非絕對路徑)
-let isItemName = (fd, id) => {
-
-    //name
-    let name = `${id}`
-
-    //check, 單一名稱
-    if (name === '' || name === '.' || name === '..' || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) {
-        return false
-    }
-
-    //check, 嚴格位於fd內
-    let rel = path.relative(fd, `${fd}/${name}`)
-
-    return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
 }
 
 
@@ -168,7 +150,7 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 預設之funDownload、funRemove、funAdd、funModify，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload失敗者取消本輪
  *
- * 預設處理函數要求主鍵值id為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案
+ * 預設處理函數要求主鍵值id為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL，Windows另不得含冒號)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案
  *
  * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename)，之後才刪除`fdResult/<id>`內其他項目；寫入失敗時舊結果不變
  *

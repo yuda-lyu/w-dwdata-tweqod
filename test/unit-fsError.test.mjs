@@ -14,7 +14,7 @@ import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
 //2. 階段函數(預設funDownload)拋錯: 取消本輪, 不逐項處理, fdDwCurrent維持前次內容
 //3. 選項fdResultTemp已移除(R-FSE-06): 傳入即忽略, 不建立、不清空、不寫入, 指向檔案或連結亦不影響本輪
 //4. 預設funRemove對fdResult/<id>(R-FSE-04): 該路徑無任何項目(lstat回報ENOENT、ENOTDIR)視為已刪除、列成功; 實體資料夾刪除之; 其他(檔案、符號連結、目錄連結, 含目標已不存在者, 及無法讀取者)列failed, 不刪除亦不跟隨連結
-//5. 預設funRemove、funAdd、funModify之主鍵值(R-FSE-05): 字串化後須為單一名稱(非空、非'.'、不以'..'起首、不含'/'、反斜線與NUL)且<fdResult>/<id>嚴格位於fdResult內; 不符者該項列failed(固定訊息, 不帶主鍵值), 不動任何檔案
+//5. 預設處理函數之主鍵值(R-FSE-05): 字串化後須為單一名稱(非空、非'.'與'..'、不含'/'、反斜線與NUL, Windows另不得含冒號)且<資料夾>/<id>嚴格位於該資料夾內; 不符者預設funDownload不寫其檔, 逐項函數列failed(固定訊息, 不帶主鍵值), 不動任何檔案
 //各失敗原因以真實檔案系統狀況製造(來源檔不存在、目的位置被檔案占用、結果位置為連結); 難以決定性製造者(刪除、寫入或讀取被拒)以fs之替身對指定路徑拋出系統錯誤
 describe('fsError', function() {
 
@@ -896,6 +896,144 @@ describe('fsError', function() {
         let r3 = await run(fds, { funDownload: funDownloadListed(fds, [getRec(eqs2[1])], [eqs2[1]]) })
         assert.strict.deepEqual([r3.res.success.remove, r3.res.failed], [['..name'], []])
         assert.strict.deepEqual(r3.result, { ...getRes(eqs2[1]), ...keep })
+    })
+
+    it('test fsError: 主鍵值判定(isItemName)於Windows拒含冒號者, 其他平台容許; 其餘條件各平台相同', async () => {
+        let { default: isItemName } = await import('../src/isItemName.mjs')
+        let fd = `${fdRoot}/isItemName/fd`
+        let idsColon = ['sub:name', '114103::$INDEX_ALLOCATION', '114103.json:s', 'C:', ':x']
+        let idsGood = ['114101', 114105, '..name', 'ab..cd', '114.106']
+        let idsBad = ['', '.', '..', 'sub/name', 'sub\\name', `sub${String.fromCharCode(0)}name`]
+        let chk = (ids, platform) => ids.map((id) => isItemName(fd, id, platform))
+        _.each(['linux', 'darwin'], (platform) => {
+            assert.strict.deepEqual(chk(idsColon, platform), idsColon.map(() => true))
+        })
+        assert.strict.deepEqual(chk(idsColon, 'win32'), idsColon.map(() => false))
+        _.each(['win32', 'linux'], (platform) => {
+            assert.strict.deepEqual(chk(idsGood, platform), idsGood.map(() => true))
+            assert.strict.deepEqual(chk(idsBad, platform), idsBad.map(() => false))
+        })
+        //未給平台時依本機
+        assert.strict.deepEqual(chk(idsColon, undefined), idsColon.map(() => process.platform !== 'win32'))
+    })
+
+    //casesColon, Windows上含冒號之主鍵值(含他項資料夾、他項數據檔之資料流寫法), 非Windows平台冒號為一般字元而略過
+    let casesColon = [
+        { tag: 'colon', name: '含冒號', id: 'sub:name' },
+        { tag: 'colonDir', name: '為他項資料夾之資料流寫法', id: '114103::$INDEX_ALLOCATION' },
+        { tag: 'colonIdx', name: '為他項資料夾之具名索引寫法', id: '114103:$I30:$INDEX_ALLOCATION' },
+        { tag: 'colonStream', name: '為他項數據檔之資料流寫法', id: '114103.json:s' },
+        { tag: 'colonDrive', name: '為磁碟代號寫法', id: 'C:' },
+    ]
+
+    //setupColon, 他項114103之紀錄與結果已存在且本輪不變; mode非add時另有不符之項與正常項之前次紀錄, 正常項有舊結果
+    let setupColon = (tag, mode, id) => {
+        let { base, fds } = initNested(tag)
+        let good = getEq(idB, '10.2')
+        let stay = getEq('114103', '10.3')
+        writeCurrent(fds, stay.id, getRec(stay))
+        fs.mkdirSync(`${fds.fdResult}/${stay.id}`)
+        fs.writeFileSync(`${fds.fdResult}/${stay.id}/${stay.id}.json`, JSON.stringify(stay), 'utf8')
+        if (mode !== 'add') {
+            writeCurrent(fds, 'bad', { id, hash: 'old' })
+            writeCurrent(fds, idB, { id: idB, hash: 'old' })
+            fs.mkdirSync(`${fds.fdResult}/${idB}`)
+            fs.writeFileSync(`${fds.fdResult}/${idB}/${idB}.json`, 'old result', 'utf8')
+        }
+        return { base, fds, good, stay }
+    }
+
+    //expectedColon, 僅正常項之結果改變
+    let expectedColon = (before, mode, good) => {
+        let expected = { ...before }
+        let fdGood = `box/inner/fdResult/${idB}`
+        if (mode === 'remove') {
+            delete expected[fdGood]
+            delete expected[`${fdGood}/${idB}.json`]
+        }
+        else {
+            expected[fdGood] = '<folder>'
+            expected[`${fdGood}/${idB}.json`] = JSON.stringify(good)
+        }
+        return expected
+    }
+
+    //currentColon, 不符之項維持前次紀錄, 他項不變
+    let currentColon = (mode, id, good, stay) => {
+        let r = { [stay.id]: getRec(stay) }
+        if (mode !== 'add') {
+            r[id] = { id, hash: 'old' }
+        }
+        if (mode !== 'remove') {
+            r[idB] = getRec(good)
+        }
+        return r
+    }
+
+    _.each([['add', 'funAdd'], ['modify', 'funModify'], ['remove', 'funRemove']], ([mode, nameFun]) => {
+        _.each(casesColon, (c) => {
+            it(`test fsError: Windows上預設${nameFun}遇主鍵值${c.name}時, 該項列failed且不作用到他項或資料夾外, 其他項照常處理`, async function() {
+                if (process.platform !== 'win32') {
+                    this.skip() //冒號僅於Windows有資料流語意
+                }
+                let { base, fds, good, stay } = setupColon(`${c.tag}-${mode}`, mode, c.id)
+                let recs = mode === 'remove' ? [getRec(stay)] : [{ id: c.id, hash: 'new' }, getRec(good), getRec(stay)]
+                let funDownload = funDownloadListed(fds, recs, mode === 'remove' ? [stay] : [good, stay])
+
+                let before = snapTree(base)
+                let atEnd = null
+                let onChange = (msg) => {
+                    if (msg.event === 'proc-callfun-beforeEnd' && msg.msg === 'start...') {
+                        atEnd = snapTree(base)
+                    }
+                }
+                let r = await runCapture(fds, { funDownload, onChange })
+
+                assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id) }))
+                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
+                assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: 'invalid id for result folder', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(atEnd, expectedColon(before, mode, good))
+                assert.strict.deepEqual(r.current, currentColon(mode, c.id, good, stay))
+            })
+        })
+    })
+
+    _.each([['add', 'funAdd'], ['modify', 'funModify']], ([mode, nameFun]) => {
+        _.each(casesColon, (c) => {
+            it(`test fsError: Windows上預設funDownload遇主鍵值${c.name}之${mode === 'add' ? '新增' : '變更'}項時不為該項寫任何檔或資料流, 該項由預設${nameFun}列failed, 他項不變`, async function() {
+                if (process.platform !== 'win32') {
+                    this.skip() //冒號僅於Windows有資料流語意
+                }
+                let { base, fds, good, stay } = setupColon(`${c.tag}-dw-${mode}`, mode, c.id)
+                let bad = { id: c.id, depth: '10.9' }
+
+                let before = snapTree(base, skipDw)
+                let atEnd = null
+                let onChange = (msg) => {
+                    if (msg.event === 'proc-callfun-beforeEnd' && msg.msg === 'start...') {
+                        atEnd = snapTree(base, skipDw)
+                    }
+                }
+                let r = await runCapture(fds, { funDownloadEqs: eqsOf(bad, good, stay), onChange })
+
+                assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id) }))
+                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
+                let expected = {
+                    ...expectedColon(before, mode, good),
+                    [`other/fdDwStorage/${idB}.json`]: JSON.stringify(good),
+                    [`other/fdDwStorage/${stay.id}.json`]: JSON.stringify(stay),
+                    [`other/fdDwAttime/${idB}.json`]: JSON.stringify(getRec(good)),
+                    [`other/fdDwAttime/${stay.id}.json`]: JSON.stringify(getRec(stay)),
+                }
+                if (mode === 'modify') {
+                    expected['other/fdDwAttime/bad.json'] = JSON.stringify({ id: c.id, hash: 'old' })
+                }
+                assert.strict.deepEqual(atEnd, expected)
+                //他項數據檔不得被附加資料流(列舉看不到資料流, 故另查)
+                assert.strict.deepEqual([fds.fdDwStorage, fds.fdDwAttime].map((fd) => fs.existsSync(`${fd}/${stay.id}.json:s.json`)), [false, false])
+                assert.strict.deepEqual(r.current, currentColon(mode, c.id, good, stay))
+            })
+        })
     })
 
     //setupOld, 第1輪新增idA後, 於其結果資料夾另放舊檔(含非utf8位元組)與子資料夾
