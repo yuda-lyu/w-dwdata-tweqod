@@ -39,3 +39,16 @@
 | R-FSE-06 | **選項 `fdResultTemp` 已移除**:不讀取、不建立、不清空、不寫入,傳入者比照其他未知選項忽略(所指之檔案或連結不影響本輪);本庫不傳 `funAfterStart`、`funBeforeEnd` 給建構器(其事件由建構器與排程器發出,序列不變)。跨套件規格〈輸入參數之檢測機制〉V6(草案,已移除之鍵給了即無效)本版不採,本庫導入輸入檢測機制時一併依 V6 | `test/unit-fsError.test.mjs`:未傳與傳入不存在之路徑皆不建立;傳入之資料夾不清空亦不寫入;傳入檔案、目錄連結、懸空目錄連結不影響兩輪且不變。事件序列:`test/unit-once.test.mjs`、`test/unit-srLog.test.mjs`。恢復讀取建夾、開始或結束前清空之變異使 `unit-fsError` 轉紅 | 已做 |
 | R-FSE-07 | 依賴 `wsemi` ≥ 1.9.86(`isFileName`、`isPathInside`、`chkFsResult`;`fsIsFolder` 不認掛載點型目錄連結) | `package.json` 之版本範圍;本庫舊碼配 `wsemi` 1.9.85 跑現行 `unit-fsError`,Windows 禁用字元與掛載點型目錄連結各案轉紅 | 已做 |
 | R-FSE-08 | `fdDwAttime`、`fdDwCurrent` 為掛載點型目錄連結時預設 `funDownload` 取消本輪(訊息依 R-FSE-02,行為由 `wsemi` 之清空與複製提供);任務狀態夾(`fdTaskCpActualSrc`、`fdTaskCpSrc`)無法建立或作為資料夾使用時,**本庫工廠函數回傳之 Promise 以固定訊息 `invalid fdTaskCp…: can not be created or used as a folder` reject**(不帶路徑,系統錯誤碼才有 `code`),不回傳事件物件、不呼叫 `funDownload`(行為由 `w-data-scheduler` 建構期提供,依賴 `w-dwdata-builder` ≥ 1.1.49〔其依賴 `w-data-scheduler` ≥ 1.0.80〕;本庫不包裝該拒絕) | `test/unit-fsError.test.mjs`:2 個資料夾各 1 案(指向處與結果不變)、任務狀態夾被檔案占用 2 案(呼叫不同步拋錯、Promise reject 之訊息與自有屬性、不下載亦無紀錄、整棵夾具不變、排除後可建構並處理);該 2 案對 `w-dwdata-builder` 1.1.48＋`w-data-scheduler` 1.0.79 轉紅 | 已做 |
+
+## 4. 地震時間欄位(`time`、`timeTag`、`timeRec`)
+
+> 需求出處:排程第 846 項(日期之處理優先用 `wsemi` 之日期函數;`dayjs` 由 `wsemi` 提供,本庫不宣告、`src` 現不匯入)。
+> 來源 `originTime` 為中央氣象署之臺灣時間牆鐘時刻 `'YYYY-MM-DD HH:mm:ss'`(不帶時區)。
+> 盤點指令(皆須無輸出):`git grep -nE "from 'dayjs|new Date\(|\.format\(" -- src/downloadEqs.mjs`、`git grep -n "dayjs" -- package.json src`
+
+| 條號 | 規則 | 判準 / 對應測試 | 狀態 |
+|---|---|---|---|
+| R-TIME-01 | `time` 為 `originTime` 之 `'YYYY-MM-DDTHH:mm:ss+08:00'`,`timeTag` 為同一牆鐘時刻 `'YYYYMMDDHHmmss'`,`timeRec` 為來源原字串;**全程以文字轉寫,不經 `Date` 或 dayjs 之主機時區解析**,結果不依主機時區。時區固定 +08:00 之前提:來源為近期之顯著有感地震報告,臺灣自 1980 年起偏移恆為 +08:00(1945～1979 年間部分時段實際為 +09:00〔戰時標準時間與歷次夏令時間〕,本套件不套用) | `test/unit-originTime.test.mjs`(子行程 `test/tools/originTimeRunner.mjs`,`env` 帶 `TZ`,全域 `fetch` 換為替身):6 個時區(另以鑑別前提案核對偏移確已生效)× 9 筆有效值(夏令空窗、整日跳過、閏日、跨年、年份 0050、臺灣歷史夏令年、`T` 分隔)與新舊兩格式之整筆紀錄;未給 `keepAllData` 時 `data` 為來源紀錄 1 案;經預設 `funDownload` 至結果檔 1 案(`TZ=UTC`) | 已做 |
+| R-TIME-02 | `originTime` 之 `' '` 改為 `'T'` 後須通過 `wsemi` 之 `istime`(原即以 `T` 分隔者亦收),否則拋固定訊息 `無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'`(不回顯值、不另輸出該筆紀錄)而本輪取消,同缺欄位之既有處置;不得產出 `Invalid Date` 或把不存在之日進位為他日。本庫不另寫曆法檢查。**此檢查置於規模欄位檢查之後**:原本即因缺或錯規模欄位而拋錯之紀錄仍拋原訊息 | 同檔:16 種不可解讀之值(不存在之日、超界之月時分秒、缺秒、只有日期、斜線、多餘空白、已帶時區、帶毫秒)× 6 時區;時間與規模欄位皆不可用 2 筆;同批含不可解讀值時本輪取消、可解讀之項亦無結果 1 案 | 已做 |
+| R-TIME-03 | `originTime` 缺、空字串或非字串之分支與訊息 `無法取得originTime[<值>]` 不變 | 同檔:4 種 × 6 時區 | 已做 |
+| R-TIME-04 | 依賴 `wsemi` ≥ 1.9.97 | `package.json` 之版本範圍 | 已做 |

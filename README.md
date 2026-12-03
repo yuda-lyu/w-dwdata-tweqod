@@ -105,6 +105,13 @@ ev.on('change', (msg) => {
 
 ## Breaking changes
 
+### `time` and `timeTag` are Taiwan time whatever the time zone of the host
+Applies to the release after 1.0.106.
+
+- **`time`** is the Taiwan local time of the earthquake with the fixed offset `+08:00` (for example `2025-06-15T05:07:13+08:00`), **`timeTag`** is the same local time as `YYYYMMDDHHmmss`, and `timeRec` is still the source string. Before: `time` and `timeTag` were formatted in the time zone of the host. On a host that is not set to UTC+8, `time` carried the offset of the host (on a UTC host it named an instant 8 hours late), and a daylight saving gap or a skipped day of the host zone also changed `timeTag`.
+- **An `originTime` that is not a Taiwan local time `YYYY-MM-DD HH:mm:ss`** (a `T` separator is also accepted) makes the default download throw an error with the fixed message `無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'`, so the round is canceled. Before: other forms that `dayjs` can read (for example without seconds, with milliseconds or with an offset) were formatted too, a date that does not exist rolled over to another day (`2025-02-30 00:00:00` became `2025-03-02T00:00:00`), and text that cannot be read became `Invalid Date`.
+- **Migration**: records formatted on a host that was at UTC+8 at the time of the earthquake are unchanged. Records formatted on other hosts differ from the new ones, so each of them that is still in the source is reported as modified and processed by `funModify` after the upgrade, again in later rounds until it succeeds.
+
 ### More item ids are invalid on Windows, and `wsemi` 1.9.86 changes how links and unusable folders are handled
 Applies to the release after 1.0.97 (requires `wsemi` 1.9.86 and `w-dwdata-builder` 1.1.49 or later).
 

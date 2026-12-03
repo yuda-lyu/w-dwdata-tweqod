@@ -4,9 +4,9 @@ import isbol from 'wsemi/src/isbol.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import istime from 'wsemi/src/istime.mjs'
 import cstr from 'wsemi/src/cstr.mjs'
 import strdelleft from 'wsemi/src/strdelleft.mjs'
-import ot from 'dayjs'
 
 
 let downloadEqs = async(token, opt = {}) => {
@@ -124,15 +124,18 @@ let downloadEqs = async(token, opt = {}) => {
         }
         // console.log(originTime, magnitudeType, magnitudeValue)
 
+        //wall, originTime為臺灣時間(UTC+8)之牆鐘時刻'YYYY-MM-DD HH:mm:ss', 改寫為'YYYY-MM-DDTHH:mm:ss'後逐欄檢驗, 全程不經主機時區解析
+        let wall = originTime.replace(' ', 'T')
+        if (!istime(wall)) {
+            throw new Error(`無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'`)
+        }
+
         //description
         let description = get(v, 'ReportContent', '')
 
         //ml
         let ml = magnitudeValue
         ml = cstr(ml)
-
-        //t
-        let t = ot(originTime)
 
         //地震id
         let id = get(v, 'EarthquakeNo', '')
@@ -142,9 +145,9 @@ let downloadEqs = async(token, opt = {}) => {
 
         let timeRec = originTime
 
-        let time = t.format('YYYY-MM-DDTHH:mm:ssZ') //轉UTC時間
+        let time = `${wall}+08:00` //臺灣時間之ISO 8601寫法, 時區固定為+08:00(臺灣自1980年起無夏令時間)
 
-        let timeTag = t.format('YYYYMMDDHHmmss')
+        let timeTag = wall.replace(/\D/g, '') //'YYYYMMDDHHmmss'
 
         let depth = get(v, 'EarthquakeInfo.FocalDepth', '')
         depth = cstr(depth)
@@ -162,7 +165,7 @@ let downloadEqs = async(token, opt = {}) => {
             id, //地震id
             tag: '', //地震戳記
             number, //當年地震編號
-            time, //地震UTC時間
+            time, //地震時間(臺灣時間, 含時區+08:00)
             timeRec, //地震顯示時間
             timeTag, //地震戳記時間
             ml, //芮式規模

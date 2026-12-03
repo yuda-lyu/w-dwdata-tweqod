@@ -27,8 +27,14 @@
 - 預設 `funAdd`、`funModify` 寫入新結果失敗時舊結果保留;刪除舊檔失敗時新結果已寫入、部分舊檔可能殘留,下輪重試。`fdResult/<id>/<id>.json` 若為資料夾(本庫不會產生),寫入失敗、該項每輪失敗直到移除。
 - 選項 `fdResultTemp` 已移除,傳入即忽略(R-FSE-06)。
 
-## 4. 依賴與測試
+## 4. 地震時間欄位(R-TIME-01～04)
 
-- 依賴:`w-dwdata-builder` ^1.1.49(實裝帶 `w-data-scheduler` 1.0.80)、`wsemi` ^1.9.86;`w-package-tools` ^1.1.32(devDependencies)。
-- 測試:`npm test`(6 檔 184 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔冒號與禁用字元、磁碟代號相對路徑、掛載點型目錄連結〕於其他平台略過,平台判定另以注入 `process.platform` 之案驗之);`src/WDwdataTweqod.mjs` 之預設處理函數改動,跑 `unit-fsError`、`unit-retry`、`unit-levelLimit`、`unit-srLog`、`unit-once`、`unit-multi`(皆非瀏覽器,全跑)。最近一次驗證 2026-11-29(版本 1.0.97,本輪改動未發布)。
+- R-TIME-01～04 已做,未發布;對外行為改變見 README〈Breaking changes〉首節。`src` 不再匯入 `dayjs`,日期檢驗用 `wsemi` 之 `istime`。
+- 非 UTC+8 主機上以改前版存下之紀錄,升版後首輪每筆(仍在來源者)各判為變更一次(改前以主機時區寫 `time`,雜湊不同)。
+- `g.downloadEqs.mjs` 會連真實網站,不在測試範圍。
+
+## 5. 依賴與測試
+
+- 依賴:`w-dwdata-builder` ^1.1.57、`wsemi` ^1.9.97;`w-package-tools` ^1.1.34(devDependencies)。
+- 測試:`npm test`(7 檔 218 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔冒號與禁用字元、磁碟代號相對路徑、掛載點型目錄連結〕於其他平台略過,平台判定另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(約 15 秒);本套件無 e2e。最近一次驗證 2026-12-03(版本 1.0.106,本輪改動未發布;`./dist` 已以本輪原始碼重建)。
 - 回饋與提案見 `sgud/feedback/feedback.md`。
