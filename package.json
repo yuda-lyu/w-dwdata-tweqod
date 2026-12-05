@@ -1,10 +1,10 @@
 {
   "name": "w-dwdata-tweqod",
-  "version": "1.0.107",
+  "version": "1.0.108",
   "main": "dist/w-dwdata-tweqod.umd.js",
   "dependencies": {
-    "w-dwdata-builder": "^1.1.57",
-    "wsemi": "^1.9.97"
+    "w-dwdata-builder": "^1.1.58",
+    "wsemi": "^1.9.103"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.34"
