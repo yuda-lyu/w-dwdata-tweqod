@@ -105,6 +105,14 @@ ev.on('change', (msg) => {
 
 ## Breaking changes
 
+### A location that cannot be read is reported as a failure instead of being treated as empty or missing
+Applies to the release after 1.0.110. `wsemi` 1.9.105 and later answer "not a folder" when `lstat` is refused, and its `fsDeleteFolder` reports success when both `lstat` and `stat` are refused, so the default processing functions now check the cases where "not there" and "cannot be read" must not be confused.
+
+- **`funAdd`, `funModify`**: when it cannot be determined whether there is an entry at `fdResult/<id>` (`lstat` fails with an error other than `ENOENT` or `ENOTDIR`, for example `EACCES` or `EPERM`), nothing is created or written, and the item is reported as failed with `failed to create result folder` and that `code`. Before: the function went on with a location it could not read, and could report success.
+- **`funRemove`**: an item is reported as removed only if there is no entry at `fdResult/<id>` after the deletion; otherwise it is reported as failed with `failed to delete result folder`. Before: if the location became unreadable during the deletion, the item could be reported as removed while its result was still there.
+- **`funDownload`, `funGetCurrent`**: if the list of `fdDwAttime` or `fdDwCurrent` comes back empty although the folder has entries or cannot be read, the round is canceled with `failed to list fdDwAttime` or `failed to list fdDwCurrent`. Before: the empty list was taken as the real content, so items missing from the current download were judged as removed and their results deleted, or every item was processed again as new.
+- **Migration**: nothing to change. Failed items and canceled rounds are processed again in the next round once the location can be read.
+
 ### `time` and `timeTag` are Taiwan time whatever the time zone of the host
 Applies to the release after 1.0.106.
 

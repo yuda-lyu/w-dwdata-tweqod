@@ -18,6 +18,7 @@ import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
 //5. 預設處理函數之主鍵值(R-FSE-05): 字串化後須為單一名稱(wsemi之isFileName, 依process.platform: 非空、非'.'與'..'、不含'/'、反斜線與NUL, Windows另不得含冒號、Windows檔名不允許之字元與控制字元)且<資料夾>/<id>嚴格位於該資料夾內(wsemi之isPathInside); 不符者預設funDownload不寫其檔, 逐項函數列failed(固定訊息, 不帶主鍵值), 不動任何檔案, 本輪不取消
 //6. 預設funAdd與funModify清除舊結果(R-FSE-03)時, 非實體資料夾之項目(檔案、連結、掛載點型目錄連結)只移除本身; 掛載點型目錄連結作為結果資料夾時不視為資料夾
 //7. 任務狀態夾(fdTaskCpActualSrc、fdTaskCpSrc)無法建立或使用時(R-FSE-08, 由依賴w-data-scheduler於建構時判定): 本庫工廠函數回傳之Promise以固定訊息(不帶路徑)reject, 不呼叫funDownload、不建立事件流程
+//8. 讀不到不當成沒有(R-FSE-03、R-FSE-09): fdResult/<id>有無項目無法判定時, 預設funAdd、funModify不建立亦不寫入而列failed; 預設funDownload、funGetCurrent列舉得空清單而夾內有項目或再次讀取遭拒時取消本輪
 //各失敗原因以真實檔案系統狀況製造(來源檔不存在、目的位置被檔案占用、結果位置為連結); 難以決定性製造者(刪除、寫入或讀取被拒)以fs之替身對指定路徑拋出系統錯誤
 describe('fsError', function() {
 
@@ -153,22 +154,73 @@ describe('fsError', function() {
     //mocks, 本測試建立之fs替身, 各測試結束後還原
     let mocks = []
 
-    //mockFail, 令fs[name]於第iArg個引數為路徑fp時拋出代碼code之錯誤(訊息帶路徑, 同Node原生錯誤), 其餘委託原函數; times為拋錯次數上限
-    let mockFail = (name, iArg, fp, code, times = Infinity) => {
+    //mockFail, 令fs[name]於第iArg個引數為路徑fp時拋出代碼code之錯誤(訊息帶路徑, 同Node原生錯誤), 其餘委託原函數; times為拋錯次數上限, skip為先放行之次數, when回傳false時放行; calls()為對fp之呼叫次數
+    let mockFail = (name, iArg, fp, code, times = Infinity, skip = 0, when = () => true) => {
         let ori = fs[name]
         let hit = 0
+        let calls = 0
         let m = mock.method(fs, name, function(...args) {
-            if (hit < times && typeof args[iArg] === 'string' && path.resolve(args[iArg]) === path.resolve(fp)) {
-                hit++
-                let err = new Error(`${code}: mock failure, ${name} '${args[iArg]}'`)
-                err.code = code
-                throw err
+            if (typeof args[iArg] === 'string' && path.resolve(args[iArg]) === path.resolve(fp)) {
+                calls++
+                if (calls > skip && hit < times && when()) {
+                    hit++
+                    let err = new Error(`${code}: mock failure, ${name} '${args[iArg]}'`)
+                    err.code = code
+                    throw err
+                }
             }
             return ori.apply(this, args)
         })
         let o = {
             restore: () => m.mock.restore(),
             hit: () => hit,
+            calls: () => calls,
+        }
+        mocks.push(o)
+        return o
+    }
+
+    //deny, 令fp之lstat拋EACCES(無法判定), times為拋錯次數上限, skip為先放行之次數; stat為true時, 首次lstat遭拒起fp之stat亦拋EACCES
+    let deny = (fp, { stat = false, times = Infinity, skip = 0 } = {}) => {
+        let ml = mockFail('lstatSync', 0, fp, 'EACCES', times, skip)
+        let ms = stat ? mockFail('statSync', 0, fp, 'EACCES', Infinity, 0, () => ml.hit() > 0) : null
+        return {
+            hit: ml.hit,
+            calls: ml.calls,
+            statHit: () => (ms ? ms.hit() : 0),
+            restore: () => {
+                _.each(_.compact([ms, ml]), (o) => {
+                    o.restore()
+                    _.pull(mocks, o)
+                })
+            },
+        }
+    }
+
+    //mockListEmpty, 令fs.readdirSync於fp之第skip+1次呼叫回傳空陣列(模擬列舉得空而夾內實有項目); codeAfter有給時其後各次拋該代碼之錯誤
+    let mockListEmpty = (fp, { skip = 0, codeAfter = '' } = {}) => {
+        let ori = fs.readdirSync
+        let calls = 0
+        let m = mock.method(fs, 'readdirSync', function(...args) {
+            if (typeof args[0] === 'string' && path.resolve(args[0]) === path.resolve(fp)) {
+                calls++
+                if (calls === skip + 1) {
+                    return []
+                }
+                if (codeAfter && calls > skip + 1) {
+                    let err = new Error(`${codeAfter}: mock failure, readdirSync '${args[0]}'`)
+                    err.code = codeAfter
+                    throw err
+                }
+            }
+            return ori.apply(this, args)
+        })
+        let o = {
+            restore: () => {
+                m.mock.restore()
+                _.pull(mocks, o)
+            },
+            calls: () => calls,
         }
         mocks.push(o)
         return o
@@ -613,35 +665,289 @@ describe('fsError', function() {
     it('test fsError: 預設funRemove於lstat回報ENOTDIR(上層非資料夾)時視為無任何項目, 該項列成功', async () => {
         let { fds, b, fp } = await setupAB('removeNotDir')
         fs.rmSync(fp, { recursive: true })
-        let m = mockFail('lstatSync', 0, fp, 'ENOTDIR', 1)
+        let m = mockFail('lstatSync', 0, fp, 'ENOTDIR')
 
         let r1 = await run(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
-        assert.strict.deepEqual(m.hit(), 1)
+        assert.strict.deepEqual(m.hit(), 2) //資料夾判定與有無項目之確認各1次, 兩者皆收ENOTDIR
         assert.strict.deepEqual(r1.res, resOf({ remove: [idA] }))
         assert.strict.deepEqual(r1.evs, [])
         assert.strict.deepEqual(r1.current, { [idB]: getRec(b) })
     })
 
-    it('test fsError: 預設funRemove無法讀取結果位置(stat與lstat遭拒)時, 該項列failed且帶code, 結果保留, 排除後下輪成功', async () => {
-        let { fds, a, b, fp } = await setupAB('removeUnknown')
-        let ms = mockFail('statSync', 0, fp, 'EACCES')
-        let ml = mockFail('lstatSync', 0, fp, 'EACCES')
+    //denyModes, 無法判定之兩種情形(R-FSE-03、R-FSE-04): wsemi 1.9.105起fsIsFolder於lstat遭拒時不論stat可否取得皆回傳false且不呼叫stat, 故以lstat之呼叫次數確認替身生效
+    let denyModes = [
+        { key: 'Both', name: 'stat與lstat遭拒', stat: true },
+        { key: 'Lstat', name: 'lstat遭拒而stat可取得', stat: false },
+    ]
+
+    //chkErrNoLeak, 錯誤物件不得帶原錯誤訊息、路徑或主鍵值(R-FSE-02)
+    let chkErrNoLeak = (err) => {
+        let s = util.inspect(err)
+        assert.ok(!s.includes('mock failure') && !s.includes('_tmp') && !s.includes(idA), '錯誤物件不得帶原錯誤訊息、路徑或主鍵值')
+    }
+
+    _.each(denyModes, (c) => {
+        it(`test fsError: 預設funRemove無法讀取結果位置(${c.name})時, 該項列failed且帶code, 結果保留, 排除後下輪成功`, async () => {
+            let { fds, a, b, fp } = await setupAB(`removeUnknown${c.key}`)
+            let d = deny(fp, { stat: c.stat })
+
+            let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+            assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('remove', idA) }))
+            assert.ok(d.hit() >= 2, '資料夾判定與有無項目之確認皆須遇到替身')
+            d.restore()
+            assert.strict.deepEqual(r1.evs, evsItemFail('remove', idA, 'failed to delete result folder'))
+            assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to delete result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
+            chkErrNoLeak(r1.errs[0])
+            assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
+            assert.strict.deepEqual(r1.result, getRes(a, b))
+
+            let r2 = await run(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+            assert.strict.deepEqual(r2.res, resOf({ remove: [idA] }))
+            assert.strict.deepEqual(r2.result, getRes(b))
+        })
+    })
+
+    it('test fsError: 預設funRemove於資料夾判定後才讀不到結果位置(stat與lstat遭拒)時, 不得列成功: 該項列failed且帶code, 結果保留, 排除後下輪成功', async () => {
+        let { fds, a, b, fp } = await setupAB('removeLateUnknown')
+        let d = deny(fp, { stat: true, skip: 1 })
 
         let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+        assert.ok(d.hit() >= 1 && d.statHit() >= 1, '兩替身須實際被呼叫')
+        d.restore()
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('remove', idA) }))
-        assert.ok(ms.hit() >= 1 && ml.hit() >= 1, '兩替身須實際被呼叫')
-        ms.restore()
-        ml.restore()
-        assert.strict.deepEqual(r1.evs, evsItemFail('remove', idA, 'failed to delete result folder'))
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to delete result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
-        let s = util.inspect(r1.errs[0])
-        assert.ok(!s.includes('mock failure') && !s.includes('_tmp') && !s.includes(idA), '錯誤物件不得帶原錯誤訊息、路徑或主鍵值')
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
         assert.strict.deepEqual(r1.result, getRes(a, b))
 
         let r2 = await run(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
         assert.strict.deepEqual(r2.res, resOf({ remove: [idA] }))
         assert.strict.deepEqual(r2.result, getRes(b))
+    })
+
+    _.each(denyModes, (c) => {
+        it(`test fsError: 預設funAdd無法讀取結果位置(${c.name})時, 該項列failed且帶code, 不建立亦不寫入, 排除後下輪成功`, async () => {
+            let fds = initFolders(`addUnknown${c.key}`)
+            let a = getEq(idA, '10.1')
+            let b = getEq(idB, '10.2')
+            let d = deny(`${fds.fdResult}/${idA}`, { stat: c.stat })
+
+            let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [a, b], [idA, idB]) })
+            assert.ok(d.hit() >= 2, '資料夾判定與有無項目之確認皆須遇到替身')
+            d.restore()
+            assert.strict.deepEqual(r1.res, resOf({ add: [idB], failed: failedOf('add', idA) }))
+            assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to create result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
+            chkErrNoLeak(r1.errs[0])
+            assert.strict.deepEqual(r1.current, { [idB]: getRec(b) })
+            assert.strict.deepEqual(r1.result, getRes(b))
+            assert.strict.deepEqual(fs.existsSync(`${fds.fdResult}/${idA}`), false)
+
+            let r2 = await run(fds, { funDownload: funDownloadOf(fds, [a, b], [idA, idB]) })
+            assert.strict.deepEqual(r2.res, resOf({ add: [idA] }))
+            assert.strict.deepEqual(r2.result, getRes(a, b))
+        })
+
+        it(`test fsError: 預設funModify無法讀取結果位置(${c.name})時, 該項列failed且帶code, 舊結果保留, 排除後下輪成功`, async () => {
+            let { fds, a, b, fp } = await setupAB(`modifyUnknown${c.key}`)
+            let a2 = getEq(idA, '20.1')
+            let d = deny(fp, { stat: c.stat })
+
+            let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [a2, b], [idA, idB]) })
+            assert.ok(d.hit() >= 2, '資料夾判定與有無項目之確認皆須遇到替身')
+            d.restore()
+            assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
+            assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to create result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
+            chkErrNoLeak(r1.errs[0])
+            assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
+            assert.strict.deepEqual(r1.result, getRes(a, b))
+
+            let r2 = await run(fds, { funDownload: funDownloadOf(fds, [a2, b], [idA, idB]) })
+            assert.strict.deepEqual(r2.res, resOf({ modify: [idA] }))
+            assert.strict.deepEqual(r2.result, getRes(a2, b))
+        })
+    })
+
+    it('test fsError: 結果位置為指向他處之目錄連結且無法讀取(stat與lstat遭拒)時, 預設funModify不寫入亦不刪除指向處之內容', async () => {
+        let { fds, a, b, fp } = await setupAB('modifyUnknownLink')
+        let fdOut = mkOutside('modifyUnknownLink')
+        fs.rmSync(fp, { recursive: true })
+        fs.symlinkSync(path.resolve(fdOut), fp, 'junction')
+        let outside = readFiles(fdOut)
+        let a2 = getEq(idA, '20.1')
+        let d = deny(fp, { stat: true })
+
+        let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [a2, b], [idA, idB]) })
+        d.restore()
+        assert.strict.deepEqual(readFiles(fdOut), outside)
+        assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
+        assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to create result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
+        assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
+        assert.strict.deepEqual(snapEntry(fp).type, 'link')
+    })
+
+    it('test fsError: 預設funModify清除舊結果時, 舊子資料夾之lstat遭拒(stat可取得)者不刪除, 該項列failed且帶code, 排除後下輪成功', async () => {
+        let { fds, a, b, fp } = await setupAB('cleanUnknown')
+        fs.mkdirSync(`${fp}/old`)
+        fs.writeFileSync(`${fp}/old/deep.txt`, 'deep', 'utf8')
+        let a2 = getEq(idA, '20.1')
+        let d = deny(`${fp}/old`)
+
+        let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [a2, b], [idA, idB]) })
+        assert.ok(d.hit() >= 1, '替身須實際被呼叫')
+        d.restore()
+        assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
+        assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to clean result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
+        assert.strict.deepEqual(readFiles(`${fp}/old`), { 'deep.txt': 'deep' })
+        assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
+
+        let r2 = await run(fds, { funDownload: funDownloadOf(fds, [a2, b], [idA, idB]) })
+        assert.strict.deepEqual(r2.res, resOf({ modify: [idA] }))
+        assert.strict.deepEqual(r2.result, getRes(a2, b))
+    })
+
+    //casesSweep, 逐項函數於結果位置fdResult/idA之情境: pre為第1輪之數據, next為第2輪之數據
+    let casesSweep = [
+        { mode: 'remove', fun: 'funRemove', pre: ['a', 'b'], next: ['b'] },
+        { mode: 'add', fun: 'funAdd', pre: ['b'], next: ['a', 'b'] },
+        { mode: 'modify', fun: 'funModify', pre: ['a', 'b'], next: ['a2', 'b'] },
+    ]
+    _.each(casesSweep, (c) => {
+        it(`test fsError: 預設${c.fun}於結果位置之任一次lstat遭拒時不得假成功: 列成功者結果已套用, 列failed者fdDwCurrent維持前次內容且下輪成功`, async () => {
+            let eqs = { a: getEq(idA, '10.1'), a2: getEq(idA, '20.1'), b: getEq(idB, '10.2') }
+            let download = (fds, keys) => funDownloadOf(fds, keys.map((k) => eqs[k]), [idA, idB])
+            let prev = _.find(c.pre, (k) => eqs[k].id === idA)
+            let want = _.find(c.next, (k) => eqs[k].id === idA)
+            let wantRes = want ? getRes(eqs[want]) : {}
+
+            //runCase, 第1輪建立前次狀態, 第2輪於arm掛替身後執行
+            let runCase = async(arm) => {
+                let fds = initFolders(`sweep_${c.mode}`)
+                await run(fds, { funDownload: download(fds, c.pre) })
+                let d = arm(`${fds.fdResult}/${idA}`)
+                let r = await run(fds, { funDownload: download(fds, c.next) })
+                d.restore()
+                return { fds, d, r }
+            }
+
+            let n = (await runCase((fp) => deny(fp, { times: 0 }))).d.calls()
+            assert.ok(n >= 1, '本輪須對結果位置做lstat')
+
+            for (let stat of [false, true]) {
+                for (let times of [1, Infinity]) {
+                    for (let skip = 0; skip < n; skip++) {
+                        let tag = `stat=${stat} times=${times} skip=${skip}`
+                        let { fds, d, r } = await runCase((fp) => deny(fp, { stat, times, skip }))
+                        assert.ok(d.hit() >= 1, `替身須實際被呼叫 ${tag}`)
+                        if (_.includes(r.res.success[c.mode], idA)) {
+                            assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), wantRes, `列成功而結果未套用 ${tag}`)
+                        }
+                        else {
+                            assert.strict.deepEqual(r.res.failed, failedOf(c.mode, idA), tag)
+                            assert.strict.deepEqual(r.current[idA], prev ? getRec(eqs[prev]) : undefined, tag)
+                            let r2 = await run(fds, { funDownload: download(fds, c.next) })
+                            assert.strict.deepEqual(r2.res.success[c.mode], [idA], tag)
+                            assert.strict.deepEqual(_.pick(r2.result, `${idA}/${idA}.json`), wantRes, tag)
+                        }
+                    }
+                }
+            }
+        })
+    })
+
+    //runAged, 預設funDownload與funGetCurrent: 第1輪新增idA與idB, 第2輪只下載idB之新版(idA已不在來源, 應保留); arm於第2輪前掛替身
+    let runAged = async(tag, k, arm) => {
+        let fds = initFolders(tag)
+        let a = getEq(idA, '10.1')
+        let b = getEq(idB, '10.2')
+        await run(fds, { funDownloadEqs: eqsOf(a, b) })
+        let m = arm(fds[k])
+        let r = await runCapture(fds, { funDownloadEqs: eqsOf(getEq(idB, '20.2')) })
+        m.restore()
+        return { fds, a, m, r }
+    }
+
+    _.each(['fdDwAttime', 'fdDwCurrent'], (k) => {
+        it(`test fsError: 預設funDownload與funGetCurrent執行中${k}之任一次lstat遭拒時, 本次下載未含之舊項不被判為刪除且其結果保留`, async () => {
+            let n = (await runAged(`aged_${k}`, k, (fd) => deny(fd, { times: 0 }))).m.calls()
+            assert.ok(n >= 1, '本輪須對該資料夾做lstat')
+
+            for (let stat of [false, true]) {
+                for (let times of [1, Infinity]) {
+                    for (let skip = 0; skip < n; skip++) {
+                        let tag = `stat=${stat} times=${times} skip=${skip}`
+                        let { a, m, r } = await runAged(`aged_${k}`, k, (fd) => deny(fd, { stat, times, skip }))
+                        assert.ok(m.hit() >= 1, `替身須實際被呼叫 ${tag}`)
+                        assert.strict.deepEqual(r.res.success.remove, [], tag)
+                        assert.strict.deepEqual(r.res.failed, [], tag)
+                        assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a), tag)
+                    }
+                }
+            }
+        })
+    })
+
+    it('test fsError: 預設funDownload列舉fdDwAttime得空清單而夾內有項目時取消本輪(讀不到不當成空), 舊項之結果保留', async () => {
+        let n = (await runAged('listAttime', 'fdDwAttime', (fd) => mockListEmpty(fd, { skip: Infinity }))).m.calls()
+        let msgs = []
+        for (let skip = 0; skip < n; skip++) {
+            let { a, r } = await runAged('listAttime', 'fdDwAttime', (fd) => mockListEmpty(fd, { skip }))
+            assert.strict.deepEqual(r.res.success.remove, [], `skip=${skip}`)
+            assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a), `skip=${skip}`)
+            if (r.res.msgCancel !== '') {
+                msgs.push({ msgCancel: r.res.msgCancel, errs: r.errs.map(pickErr) })
+            }
+        }
+        assert.strict.deepEqual(msgs, [{ msgCancel: 'error at proc-callfun-download', errs: [{ msg: 'failed to list fdDwAttime', code: undefined, cause: undefined, keys: [] }] }])
+    })
+
+    _.each([
+        { tag: 'listCurrent', name: '', codeAfter: '', err: { msg: 'failed to list fdDwCurrent', code: undefined, cause: undefined, keys: [] } },
+        { tag: 'listCurrentDenied', name: '且再次讀取遭拒', codeAfter: 'EACCES', err: { msg: 'failed to list fdDwCurrent', code: 'EACCES', cause: undefined, keys: ['code'] } },
+    ], (c) => {
+        it(`test fsError: 預設funGetCurrent列舉fdDwCurrent得空清單而夾內有項目${c.name}時取消本輪, 結果與fdDwCurrent不變, 排除後下輪成功`, async () => {
+            let { fds, a, b } = await setupAB(c.tag)
+            let m = mockListEmpty(fds.fdDwCurrent, { codeAfter: c.codeAfter })
+
+            let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+            m.restore()
+            assert.strict.deepEqual(r1.res, resOf({ msgCancel: 'error at proc-callfun-getCurrent' }))
+            assert.strict.deepEqual(r1.errs.map(pickErr), [c.err])
+            assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
+            assert.strict.deepEqual(r1.result, getRes(a, b))
+
+            let r2 = await run(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+            assert.strict.deepEqual(r2.res, resOf({ remove: [idA] }))
+        })
+    })
+
+    it('test fsError: 預設funGetCurrent列舉fdDwCurrent得空清單而夾內僅有1項時亦取消本輪, 結果與fdDwCurrent不變', async () => {
+        let fds = initFolders('listCurrentOne')
+        let a = getEq(idA, '10.1')
+        let b = getEq(idB, '10.2')
+        await run(fds, { funDownload: funDownloadOf(fds, [a], [idA]) })
+        let m = mockListEmpty(fds.fdDwCurrent)
+
+        let r = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
+        m.restore()
+
+        assert.strict.deepEqual(r.res, resOf({ msgCancel: 'error at proc-callfun-getCurrent' }))
+        assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: 'failed to list fdDwCurrent', code: undefined, cause: undefined, keys: [] }])
+        assert.strict.deepEqual(r.current, { [idA]: getRec(a) })
+        assert.strict.deepEqual(r.result, getRes(a))
+    })
+
+    _.each([
+        { k: 'fdDwStorage', msg: '' },
+        { k: 'fdDwAttime', msg: 'failed to clean fdDwAttime' },
+        { k: 'fdDwCurrent', msg: 'failed to copy fdDwCurrent to fdDwAttime' },
+        { k: 'fdResult', msg: '' },
+    ], (c) => {
+        it(`test fsError: ${c.k}之lstat遭拒(stat可取得)時工廠函數不reject且舊項之結果保留, ${c.msg ? '下載階段取消本輪' : '照常處理'}`, async () => {
+            let { a, m, r } = await runAged(`ctor_${c.k}`, c.k, (fd) => deny(fd))
+            assert.ok(m.hit() >= 1, '替身須實際被呼叫')
+            assert.strict.deepEqual(r.res, c.msg ? resOf({ msgCancel: 'error at proc-callfun-download' }) : resOf({ modify: [idB] }))
+            assert.strict.deepEqual(r.errs.map(pickErr), c.msg ? [{ msg: c.msg, code: undefined, cause: undefined, keys: [] }] : [])
+            assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a))
+        })
     })
 
     it('test fsError: 預設funRemove刪除實體結果資料夾時, 其內之目錄連結只移除連結本身, 連結目標之內容不變', async () => {

@@ -28,21 +28,46 @@ import WDwdataBuilder from 'w-dwdata-builder/src/WDwdataBuilder.mjs'
 import downloadEqs from './downloadEqs.mjs'
 
 
-//getNoEntryResult, 確認路徑上沒有任何項目, 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 沒有項目(lstat回報ENOENT、ENOTDIR)回傳{}, 有項目或無法確認回傳{ error }
-//不以wsemi之fsExists、fsDeleteFolder代替: 兩者於lstat與stat皆遭拒時回報不存在(fsDeleteFolder回成功), 分不出「沒有項目」與「無法確認」
-let getNoEntryResult = (fp) => {
+//getEntryResult, 以lstat(不跟隨連結)確認路徑上有無項目, 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 有項目回傳{ found: true }, 沒有項目(lstat回報ENOENT、ENOTDIR)回傳{ found: false }, 無法判定(lstat之其他錯誤)回傳{ error }
+//不以wsemi之fsIsFolder、fsExists代替: fsIsFolder於lstat遭拒時回傳false; fsExists(fsDeleteFolder與fsCreateFolder之前置檢查)於lstat與stat皆遭拒時回傳false(fsDeleteFolder回成功), 皆分不出「沒有項目」與「無法判定」
+let getEntryResult = (fp) => {
 
     try {
         fs.lstatSync(fp)
     }
     catch (err) {
         if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
-            return {}
+            return { found: false }
         }
         return { error: err }
     }
 
-    return { error: 'path is not a folder' }
+    return { found: true }
+}
+
+
+//getNoEntryResult, 確認路徑上沒有任何項目, 回傳形式同getEntryResult: 有項目或無法判定回傳{ error }
+let getNoEntryResult = (fp) => {
+
+    let r = getEntryResult(fp)
+
+    return r.found ? { error: 'entry exists' } : r
+}
+
+
+//getListResult, fsTreeFolder之清單vfps為空時確認資料夾fd確實沒有項目: fsTreeFolder列舉前複核fd之狀態不成立(如lstat遭拒)時回傳空陣列而不拋錯, 據空清單比對會把舊項判為刪除; 回傳形式同getEntryResult
+let getListResult = (fd, vfps) => {
+
+    try {
+        if (vfps.length === 0 && fs.readdirSync(fd).length > 0) {
+            return { error: 'items are not listed' }
+        }
+    }
+    catch (err) {
+        return { error: err }
+    }
+
+    return {}
 }
 
 
@@ -115,7 +140,7 @@ let removeOthers = (fd, nameKeep) => {
                     fs.rmSync(fp, { recursive: true, force: true })
                 }
                 else if (fs.lstatSync(fp).isDirectory()) {
-                    //lstat為資料夾但fsIsFolder不認者(Windows之掛載點型目錄連結, 或無法確認實際位置): rmdirSync只移除該項目本身(非遞迴, 不進入指向處); unlinkSync對此類連結回EPERM
+                    //lstat為資料夾但fsIsFolder不認者(Windows之掛載點型目錄連結, 或fsIsFolder當時無法判定): rmdirSync只移除該項目本身(非遞迴, 不進入指向處); unlinkSync對此類連結回EPERM
                     fs.rmdirSync(fp)
                 }
                 else {
@@ -358,6 +383,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
         //vfps
         let vfps = fsTreeFolder(fd, { levelLimit: 1 })
         // console.log('vfps', vfps)
+        chkFsResult(getListResult(fd, vfps), 'failed to list fdDwAttime')
 
         //ltdtHash
         let ltdtHash = []
@@ -499,6 +525,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
         //vfps
         let vfps = fsTreeFolder(fdDwCurrent, { levelLimit: 1 })
         // console.log('vfps', vfps)
+        chkFsResult(getListResult(fdDwCurrent, vfps), 'failed to list fdDwCurrent')
 
         //ltdtHashOld
         let ltdtHashOld = []
@@ -524,10 +551,9 @@ let WDwdataTweqod = async(token, opt = {}) => {
         if (fsIsFolder(fd)) {
             chkFsResult(fsDeleteFolder(fd), 'failed to delete result folder')
         }
-        else {
-            //沒有任何項目視為已刪除; 檔案、符號連結、目錄連結(含目標已不存在者)判為失敗, 不刪除亦不跟隨連結(判別同funAdd、funModify: 僅fsIsFolder成立者視為結果資料夾)
-            chkFsResult(getNoEntryResult(fd), 'failed to delete result folder')
-        }
+
+        //該路徑沒有任何項目才算刪除完成(原本即沒有項目者同); 檔案、符號連結、目錄連結(含目標已不存在者)判為失敗, 不刪除亦不跟隨連結(判別同funAdd、funModify: 僅fsIsFolder成立者視為結果資料夾); 無法判定者判為失敗, 含fsDeleteFolder因讀不到而回報成功之情形
+        chkFsResult(getNoEntryResult(fd), 'failed to delete result folder')
 
     }
     if (!isfun(funRemove)) {
@@ -538,6 +564,8 @@ let WDwdataTweqod = async(token, opt = {}) => {
     let saveResultItem = (fd, id) => {
 
         if (!fsIsFolder(fd)) {
+            //無法判定該路徑有無項目者不建立亦不寫入: 該路徑可能是指向他處之連結, 寫入與其後之清除會作用於指向處
+            chkFsResult(getEntryResult(fd), 'failed to create result folder')
             chkFsResult(fsCreateFolder(fd), 'failed to create result folder')
         }
 
