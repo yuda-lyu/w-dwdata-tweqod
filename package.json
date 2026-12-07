@@ -1,13 +1,14 @@
 {
   "name": "w-dwdata-tweqod",
-  "version": "1.0.111",
+  "version": "1.0.112",
+  "description": "下載臺灣中央氣象署開放資料之顯著有感地震報告並驅動任務",
   "main": "dist/w-dwdata-tweqod.umd.js",
   "dependencies": {
-    "w-dwdata-builder": "^1.1.60",
-    "wsemi": "^1.9.106"
+    "w-dwdata-builder": "^1.1.61",
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -24,7 +25,15 @@
     "data",
     "tw",
     "eq",
-    "nodejs"
+    "nodejs",
+    "earthquake",
+    "opendata",
+    "taiwan",
+    "cwa",
+    "地震",
+    "地震報告",
+    "開放資料",
+    "中央氣象署"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"

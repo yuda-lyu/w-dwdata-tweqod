@@ -8,8 +8,25 @@ A downloader for earthquake data from Taiwan CWA OpenData.
 [![npm download](https://img.shields.io/npm/dm/w-dwdata-tweqod.svg)](https://npmjs.org/package/w-dwdata-tweqod) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-dwdata-tweqod.svg)](https://www.jsdelivr.com/package/npm/w-dwdata-tweqod)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwdata-tweqod/global.html).
+## 定位
+下載臺灣中央氣象署開放資料之顯著有感地震報告並驅動任務
+
+## 何時用 / 不適用
+- 適用:以氣象署開放資料平臺之 API token 取得顯著有感地震報告(E-A0015-001),只處理新增與變更之地震
+- 適用:原始紀錄常有變動而頻繁觸發時,以 `keepAllData: false` 只比對時間、規模、深度、位置等欄位
+- 適用:累積保存歷次取得之地震(預設下載函數下,來源清單不再列出之舊地震不會判為刪除)
+- 不適用:小區域有感地震報告(只取顯著有感地震)
+- 不適用:指定日期區間回查歷史地震,請用 w-dwdata-tweq
+- 不適用:各測站之 PGA 數值資料,請用 w-dwdata-tweqmp
+
+## API 一覽
+<!-- wpt:api:start files=WDwdataTweqod.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WDwdataTweqod | token, [opt], [opt.keepAllData], [opt.fdTagRemove], [opt.fdDwStorage], [opt.fdDwAttime], [opt.fdDwCurrent], [opt.fdResult], [opt.fdTaskCpActualSrc], [opt.fdTaskCpSrc], [opt.srLog], [opt.useShowLog], [opt.funDownloadEqs], [opt.funDownload], [opt.funGetCurrent], [opt.funAdd], [opt.funModify], [opt.funRemove], [opt.timeToleranceRemove] | 基於檔案之下載台灣氣象署OpenData地震數據與任務建構器 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -103,6 +120,31 @@ ev.on('change', (msg) => {
 // ...
 ```
 
+## 用法
+以 `funDownloadEqs` 回傳 2 筆樣本取代開放資料平臺之下載(不連線,token 任意),由預設之 `funAdd` 寫出 `_result/<id>/<id>.json`.請於空資料夾執行:
+
+```alias
+import fs from 'fs'
+import WDwdataTweqod from 'w-dwdata-tweqod/src/WDwdataTweqod.mjs'
+
+let opt = {
+    //funDownloadEqs, 取代下載所得之地震清單
+    funDownloadEqs: async() => [
+        { id: '114116', time: '2025-08-22T14:06:15+08:00', ml: '5.4' },
+        { id: '114115', time: '2025-08-21T16:37:47+08:00', ml: '5.1' },
+    ],
+}
+
+let ev = await WDwdataTweqod('{token}', opt)
+let res = await new Promise((resolve) => ev.on('end', resolve))
+
+console.log(JSON.stringify(res))
+// => {"success":{"add":["114115","114116"],"modify":[],"remove":[]},"failed":[],"msgCancel":""}
+
+console.log(fs.readFileSync('./_result/114116/114116.json', 'utf8'))
+// => {"id":"114116","time":"2025-08-22T14:06:15+08:00","ml":"5.4"}
+```
+
 ## Breaking changes
 
 ### A location that cannot be read is reported as a failure instead of being treated as empty or missing
@@ -174,3 +216,6 @@ Applies to the release after 1.0.91 (with `w-dwdata-builder` 1.1.46 and `w-data-
 - **Before**: when `funAdd`, `funModify` or `funRemove` failed for one item, the rest of the round was canceled, and `fdDwCurrent` was still made an exact copy of `fdDwAttime`, so the failed and the skipped items were never processed again.
 - **After**: the other items are processed as usual; a failed item is reported by the `error` event of its stage and by the `warn` event `fail-items-stage-main`. Only the successful items are applied to `fdDwCurrent` (an exact copy when every item succeeded; nothing when the round was canceled), so the failed items are compared and processed again in the next round. `funBeforeEnd` and the `end` listeners receive the result `{ success, failed, msgCancel }`.
 - **Migration**: `funAdd`, `funModify` and `funRemove` must be safe to call again. See the Breaking changes of [w-dwdata-builder](https://github.com/yuda-lyu/w-dwdata-builder) for the details.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwdata-tweqod/global.html).
