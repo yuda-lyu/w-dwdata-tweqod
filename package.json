@@ -1,14 +1,14 @@
 {
   "name": "w-dwdata-tweqod",
-  "version": "1.0.112",
+  "version": "1.0.113",
   "description": "下載臺灣中央氣象署開放資料之顯著有感地震報告並驅動任務",
   "main": "dist/w-dwdata-tweqod.umd.js",
   "dependencies": {
-    "w-dwdata-builder": "^1.1.61",
-    "wsemi": "^1.9.107"
+    "w-dwdata-builder": "^1.1.62",
+    "wsemi": "^1.9.108"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.37"
+    "w-package-tools": "^1.1.39"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
