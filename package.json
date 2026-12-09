@@ -1,11 +1,11 @@
 {
   "name": "w-dwdata-tweqod",
-  "version": "1.0.116",
+  "version": "1.0.117",
   "description": "下載臺灣中央氣象署開放資料之顯著有感地震報告並驅動任務",
   "main": "dist/w-dwdata-tweqod.umd.js",
   "dependencies": {
-    "w-dwdata-builder": "^1.1.65",
-    "wsemi": "^1.9.111"
+    "w-dwdata-builder": "^1.1.66",
+    "wsemi": "^1.9.112"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.40"
