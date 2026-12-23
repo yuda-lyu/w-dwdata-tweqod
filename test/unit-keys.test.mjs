@@ -96,4 +96,32 @@ describe('keys', function() {
         assert.strict.deepEqual(res.success.add, ['3', '20', 'b', 'a', 'z'])
     })
 
+    //R-OPT-08: 不改動使用端funDownloadEqs回傳之陣列
+    _.each([['一般陣列', (v) => v], ['凍結之陣列', (v) => Object.freeze(v)]], ([name, f], i) => {
+        it(`test keys: funDownloadEqs每輪回傳同一${name}時其順序不變, 各輪之處理順序相同`, async function() {
+            let fds = newFds(`reuse-${i}`)
+            let ids = ['c', 'b', 'a'] //由新至舊
+            let eqs = f(_.map(ids, (id) => ({ id })))
+            let orders = []
+            for (let k = 0; k < 3; k++) {
+                fs.rmSync(fds.fdDwCurrent, { recursive: true, force: true }) //清除前次紀錄, 使各輪皆判為新增
+                let res = await runRound({ ...fds, funDownloadEqs: async() => eqs })
+                orders.push(res.success.add)
+                assert.strict.deepEqual(_.map(eqs, 'id'), ids)
+            }
+            assert.strict.deepEqual(orders, [['a', 'b', 'c'], ['a', 'b', 'c'], ['a', 'b', 'c']])
+        })
+    })
+
+    //R-OPT-08: 複製須保留空位(如使用端以delete去掉一筆), 逐筆處理略過空位; 補成undefined者於下載階段即取消本輪
+    it('test keys: funDownloadEqs回傳有空位之陣列時不取消本輪, 略過空位而其餘各筆照常處理, 該陣列不變', async function() {
+        let fds = newFds('sparse')
+        let eqs = _.map(['c', 'b', 'a'], (id) => ({ id })) //由新至舊
+        delete eqs[1]
+        let res = await runRound({ ...fds, funDownloadEqs: async() => eqs })
+        assert.strict.deepEqual(res, { success: { add: ['a', 'c'], modify: [], remove: [] }, failed: [], msgCancel: '' })
+        assert.strict.deepEqual(_.sortBy(fs.readdirSync(fds.fdDwCurrent)), ['a.json', 'c.json'])
+        assert.strict.deepEqual([eqs.length, Object.keys(eqs), eqs[0].id, eqs[2].id], [3, ['0', '2'], 'c', 'a'])
+    })
+
 })

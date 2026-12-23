@@ -18,6 +18,7 @@ A downloader for earthquake data from Taiwan CWA OpenData.
 - 不適用:小區域有感地震報告(只取顯著有感地震)
 - 不適用:指定日期區間回查歷史地震,請用 w-dwdata-tweq
 - 不適用:各測站之 PGA 數值資料,請用 w-dwdata-tweqmp
+- 不適用:刪除須延後確認者(偵測到缺漏之當輪即呼叫 `funRemove`,預設者即刪除該項之結果資料夾;`opt.timeToleranceRemove` 只延後移除觸發任務紀錄,見 w-data-scheduler 之 README〈何時用 / 不適用〉)
 
 ## API 一覽
 <!-- wpt:api:start files=WDwdataTweqod.mjs -->
@@ -147,6 +148,15 @@ console.log(fs.readFileSync('./_result/114116/114116.json', 'utf8'))
 
 ## Breaking changes
 
+### Writing a result is retried while the file is in use, and the array returned by `funDownloadEqs` is not changed
+Applies to the release after 1.0.124.
+
+- **Writing results**: when the default `funAdd` or `funModify` cannot replace `fdResult/<id>/<id>.json` because another program has the file open (`EPERM`, `EBUSY`, `EACCES`; for example a virus scan), it tries up to 3 more times, waiting about 0.3 seconds in total (the wait is synchronous). Removing the temporary file after a failure is retried too. Before: the item was reported as failed at the first refusal, and the temporary file could stay in the folder until the next successful write. If it still fails, the item is reported as failed with `failed to copy result file` as before.
+- **A folder or a link at `fdResult/<id>/<id>.json`** is not replaced: the item is reported as failed with `failed to copy result file`, without a `code`, in every round until the folder or the link is removed. Before: with a folder or a junction the item failed too, but the error had a `code` (`EPERM` on Windows); a symbolic link to a file was replaced by the new file.
+- **A result file that is the same file as `fdDwStorage/<id>.json`** (a hard link) counts as already written, and no separate copy is made: the two names keep sharing one file. Before: the result was replaced by a separate file.
+- **The array returned by `funDownloadEqs`** keeps its order, and a frozen array is accepted. Before: the default `funDownload` reversed the array itself, so with an array that was returned again in the next round the processing order alternated from round to round, and a frozen array canceled the round.
+- **Migration**: code that relied on the array being reversed by the call has to reverse it itself; remove folders and links at `fdResult/<id>/<id>.json`.
+
 ### Invalid options and overlapping working folders are rejected, and the download times out
 Applies to the release after 1.0.123. `WDwdataTweqod` rejects, before any folder is created and before anything is downloaded, instead of silently using a default.
 
@@ -205,7 +215,7 @@ Applies to the release after 1.0.94.
 
 - **`fdResultTemp` is removed**: the folder is no longer created, cleared or written to, and passing `fdResultTemp` is ignored like any other unknown option, so a file or a link at that path does not affect the round. The messages `failed to clean fdResultTemp` and `failed to backup result folder` are no longer used.
 - **Writing results**: the default `funAdd` and `funModify` first write the new `<id>.json` (a temporary file, then rename) and only after that remove the other entries of `fdResult/<id>`; if the new file cannot be written, the old result is kept and the item is reported as failed. There is no backup of the old result.
-- **Item `id`**: the default processing functions require each `id` to be a single name (not empty, not `.` or `..`, and without `/`, `\` or NUL). The default `funRemove`, `funAdd` and `funModify` report an item with any other `id` as failed with `invalid id for result folder` and do not touch any file for it. The default `funDownload` writes no file for such an item but keeps it in the list (its hash is computed from the data string), so those functions report it as failed while the other items are processed as usual.
+- **Item `id`**: the default processing functions require each `id` to be a single name (not empty, not `.` or `..`, and without `/`, `\` or NUL). The default `funRemove`, `funAdd` and `funModify` report an item with any other `id` as failed with `invalid id for result folder` and do not touch any file for it. The default `funDownload` writes no file for such an item but keeps it in the list (its hash is computed from the data string), so those functions report it as failed while the other items are processed as usual. Exception: an `id` that is not a non-empty string or a finite number (for example `''`, `null`, `undefined` or `NaN`) cancels the round when the lists are compared (by `w-data-scheduler`), with `error at proc-compare`. It is not listed in `failed`, no item is processed and `fdDwCurrent` is not changed.
 - **`funRemove`**: when `fdResult/<id>` exists but is not a real folder (a file, a symbolic link or a junction, including a link whose target is missing), the default `funRemove` now reports the item as failed with `failed to delete result folder` (before: success, with the entry left in place). Nothing is deleted or followed, a path with no entry still counts as removed, and the item stays in `fdDwCurrent` until the entry is removed or replaced by a real folder.
 - **Migration**: remove `fdResultTemp` from the options; the folder it pointed to is no longer used and can be deleted. If the previous result is needed, keep a copy of it in a custom `funModify`.
 

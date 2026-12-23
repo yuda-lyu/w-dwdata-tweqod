@@ -50,6 +50,7 @@ import path from 'path'
 import each from 'lodash-es/each.js'
 import reverse from 'lodash-es/reverse.js'
 import values from 'lodash-es/values.js'
+import isarr from 'wsemi/src/isarr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
@@ -60,7 +61,7 @@ import pmSeries from 'wsemi/src/pmSeries.mjs'
 import genErr from 'wsemi/src/genErr.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
-import fsCopyFile from 'wsemi/src/fsCopyFile.mjs'
+import fsCopyFileSafe from 'wsemi/src/fsCopyFileSafe.mjs'
 import fsCleanFolder from 'wsemi/src/fsCleanFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fsCopyFolder from 'wsemi/src/fsCopyFolder.mjs'
@@ -137,39 +138,7 @@ let getFdResultItem = (fdResult, id) => {
 }
 
 
-//replaceFile, 以fpSrc之內容取代fpTar: 先複製至同資料夾之暫存檔再rename取代, 任一步失敗時fpTar維持原內容且暫存檔盡力清除; 回傳形式同wsemi之檔案函數而交由chkFsResult檢查
-//不用wsemi之fsWriteTextAtomic: 其寫入utf-8文字, 此處須逐位元組複製; wsemi之fsRenameFile不覆蓋既有檔
-let replaceFile = (fpSrc, fpTar) => {
-
-    //fpTmp
-    let fpTmp = `${fpTar}.${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.tmp`
-
-    //複製至暫存檔再取代
-    let r = fsCopyFile(fpSrc, fpTmp)
-    if (!r.error) {
-        try {
-            fs.renameSync(fpTmp, fpTar)
-        }
-        catch (err) {
-            r = { error: err }
-        }
-    }
-
-    //失敗時清除暫存檔, 清除失敗而殘留者於下次成功寫入時由removeOthers刪除
-    if (r.error) {
-        try {
-            fs.unlinkSync(fpTmp)
-        }
-        catch (err) {
-            //暫存檔未建立或無法刪除
-        }
-    }
-
-    return r
-}
-
-
-//removeOthers, 刪除資料夾fd內名稱nameKeep以外之項目(實體資料夾遞迴刪除, 檔案與連結只移除本身而不跟隨); 列舉結果未見nameKeep時不刪任何項目而回傳error; 回傳形式同replaceFile
+//removeOthers, 刪除資料夾fd內名稱nameKeep以外之項目(實體資料夾遞迴刪除, 檔案與連結只移除本身而不跟隨); 列舉結果未見nameKeep時不刪任何項目而回傳error; 回傳形式同getEntryResult
 let removeOthers = (fd, nameKeep) => {
 
     try {
@@ -214,9 +183,9 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 預設之funDownload、funRemove、funAdd、funModify，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload失敗者取消本輪
  *
- * 預設處理函數要求主鍵值id字串化後為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL；Windows另不得含冒號、`&lt;`、`>`、`"`、`|`、`?`、`*`與控制字元)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案，本輪不取消、其他項照常處理
+ * 預設處理函數要求主鍵值id字串化後為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL；Windows另不得含冒號、`&lt;`、`>`、`"`、`|`、`?`、`*`與控制字元)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案，本輪不取消、其他項照常處理；例外：主鍵值不是非空字串或有限數字(如`''`、`null`、`undefined`、`NaN`)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent
  *
- * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename)，之後才刪除`fdResult/&lt;id>`內其他項目；寫入失敗時舊結果不變
+ * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename；檔案被其他程式占用時重試至多3次，同步等待合計約0.3秒)，之後才刪除`fdResult/&lt;id>`內其他項目；寫入失敗時舊結果不變。`fdResult/&lt;id>/&lt;id>.json`已是資料夾或連結者不寫入，該項列為失敗
  *
  * 選項只讀opt之自有屬性(每鍵讀一次)；opt未給或為null視為全部未給，給了而非一般物件(陣列、函數、類別實例等)即reject(訊息`invalid opt: must be a readable object`)。fdTagRemove等七個資料夾、六個funXxx函數與timeToleranceRemove給了而無效即reject(訊息`invalid opt.&lt;鍵名>: must be &lt;種類描述>`)，未給(undefined與null)取預設；keepAllData與useShowLog無效時取預設
  *
@@ -236,13 +205,13 @@ let removeOthers = (fd, nameKeep) => {
  * @param {String} [opt.fdTaskCpSrc='./_taskCpSrc'] 輸入任務狀態之來源端資料夾字串，須為非空白字串，預設'./_taskCpSrc'
  * @param {Object} [opt.srLog=null] 輸入事件紀錄物件，需提供函數info、warn與error，各接收一紀錄物件，供偵測數據變更時紀錄各階段事件，未提供時不進行紀錄，warn用於逐項處理有失敗之彙總(fail-items-stage-main)與更新fdDwCurrent時未套用之項(move-data-to-current)，預設null
  * @param {Boolean} [opt.useShowLog=true] 輸入是否於偵測過程將錯誤與取消訊息輸出至console布林值，預設true
- * @param {Function} [opt.funDownloadEqs=null] 輸入自定義下載地震數據函數，回傳資料陣列，預設null
+ * @param {Function} [opt.funDownloadEqs=null] 輸入自定義下載地震數據函數，回傳資料陣列(不改動該陣列)，預設null
  * @param {Function} [opt.funDownload=null] 輸入當前下載數據hash之函數，回傳資料陣列，預設null
  * @param {Function} [opt.funGetCurrent=null] 輸入已下載數據hash之函數，回傳資料陣列，預設null
  * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，須可重複執行，未給予時自fdDwStorage將`&lt;id>.json`寫入`fdResult/&lt;id>`(暫存檔加rename)，成功後刪除該資料夾內其他項目，預設null
  * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，須可重複執行，未給予時同funAdd之預設處理，預設null
  * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/&lt;id>`資料夾，該路徑沒有任何項目時視為已刪除，有項目但不是實體資料夾(檔案、符號連結、目錄連結，含Windows之掛載點型目錄連結)時不刪除且判為失敗，預設null
- * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，須為非負整數(數字字串亦可)，預設0，代表不使用
+ * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，須為非負整數(數字字串亦可)，預設0，代表不使用。只延後移除觸發任務紀錄：偵測到缺漏之當輪仍立即呼叫funRemove(預設funRemove即刪除該項之結果資料夾)，見w-data-scheduler之README〈何時用 / 不適用〉
  * @returns {Object} 回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel }(格式見w-dwdata-builder)
  * @example
  *
@@ -466,8 +435,8 @@ let WDwdataTweqod = async(token, opt = {}) => {
             // fs.writeFileSync('./temp.json', JSON.stringify(eqs, null, 2), 'utf8')
         }
 
-        //reverse
-        eqs = reverse(eqs)
+        //reverse, 先複製: lodash之reverse就地反轉, 使用端重用同一陣列時其順序會隔輪翻轉; 用slice而不用展開運算子: slice保留空位(其後逐筆處理略過空位), 展開會補成undefined而使本輪取消
+        eqs = reverse(isarr(eqs) ? eqs.slice() : eqs)
 
         //清空fdDwAttime
         chkFsResult(fsCleanFolder(fdDwAttime), 'failed to clean fdDwAttime')
@@ -609,7 +578,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
         funRemove = funRemoveDef
     }
 
-    //saveResultItem, 預設funAdd與funModify之寫入: 結果資料夾fd不存在時建立, 先將fdDwStorage之&lt;id>.json寫入成功(暫存檔加rename), 之後才刪除資料夾內其他項目; 寫入失敗時舊結果不變
+    //saveResultItem, 預設funAdd與funModify之寫入: 結果資料夾fd不存在時建立, 先將fdDwStorage之&lt;id>.json寫入成功, 之後才刪除資料夾內其他項目; 寫入失敗時舊結果不變
     let saveResultItem = (fd, id) => {
 
         if (!fsIsFolder(fd)) {
@@ -618,9 +587,9 @@ let WDwdataTweqod = async(token, opt = {}) => {
             chkFsResult(fsCreateFolder(fd), 'failed to create result folder')
         }
 
-        //寫入新結果
+        //寫入新結果: 逐位元組複製至同資料夾之暫存檔再以改名取代, 檔案被占用時重試, 失敗時清除暫存檔(清除不了而殘留者於下次成功寫入時由removeOthers刪除)
         let fn = `${id}.json`
-        chkFsResult(replaceFile(`${fdDwStorage}/${fn}`, `${fd}/${fn}`), 'failed to copy result file')
+        chkFsResult(fsCopyFileSafe(`${fdDwStorage}/${fn}`, `${fd}/${fn}`), 'failed to copy result file')
 
         //刪除舊結果
         chkFsResult(removeOthers(fd, fn), 'failed to clean result folder')
@@ -685,7 +654,7 @@ export default WDwdataTweqod
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:36:01 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 24 2026 04:30:07 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

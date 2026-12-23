@@ -132,7 +132,7 @@ describe('fsError', function() {
         }
     }
 
-    //eqsOf, 預設funDownload之funDownloadEqs, 回傳複本(預設funDownload會就地反轉陣列)
+    //eqsOf, 預設funDownload之funDownloadEqs, 每輪回傳新陣列
     let eqsOf = (...eqs) => {
         return async() => [...eqs]
     }
@@ -1556,6 +1556,34 @@ describe('fsError', function() {
         })
     })
 
+    //R-FSE-05: 主鍵值不是非空字串或有限數字者不是逐項失敗, 於比對階段即取消本輪(依賴之行為); 除空字串外, 字串化後皆為單一名稱(null、undefined、NaN)故預設funDownload仍寫其數據檔
+    _.each([
+        { name: '空字串', tag: 'empty', id: '', files: [] },
+        { name: 'null', tag: 'null', id: null, files: ['null.json'] },
+        { name: 'undefined', tag: 'undefined', id: undefined, files: ['undefined.json'] },
+        { name: 'NaN', tag: 'nan', id: NaN, files: ['NaN.json'] },
+    ], (c) => {
+        it(`test fsError: 任一項主鍵值為${c.name}時, 比對階段取消本輪: 該項不列入failed, 他項亦不處理, 既有結果與fdDwCurrent不變, 移除該項後下輪成功`, async () => {
+            let fds = initFolders(`idRefused-${c.tag}`)
+            let a = getEq(idA, '10.1')
+            await run(fds, { funDownloadEqs: eqsOf(a) })
+
+            let a2 = getEq(idA, '20.1')
+            let b = getEq(idB, '10.2')
+            let bad = { id: c.id, depth: '10.9' }
+            let r1 = await run(fds, { funDownloadEqs: eqsOf(a2, bad, b) })
+            assert.strict.deepEqual(r1.res, resOf({ msgCancel: 'error at proc-compare' }))
+            assert.strict.deepEqual(_.map(r1.evs, 'event'), ['proc-compare', 'cancel-stage-main', 'cancel-stage-beforeEnd'])
+            assert.strict.deepEqual(_.keys(readFiles(fds.fdDwStorage)).sort(), [`${idA}.json`, `${idB}.json`, ...c.files].sort())
+            assert.strict.deepEqual(r1.result, getRes(a))
+            assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
+
+            let r2 = await run(fds, { funDownloadEqs: eqsOf(a2, b) })
+            assert.strict.deepEqual(r2.res, resOf({ add: [idB], modify: [idA] }))
+            assert.strict.deepEqual(r2.result, getRes(a2, b))
+        })
+    })
+
     it('test fsError: 主鍵值非字串亦非有限數字(布林)時, 預設funDownload照舊以字串化後之名稱判定而寫其數據檔, 比對階段拒收該值而取消本輪', async () => {
         let fds = initFolders('typeBool')
         let bad = { id: true, depth: '10.9' }
@@ -1836,7 +1864,7 @@ describe('fsError', function() {
         let a2 = getEq(idA, '20.1')
         let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a2) })
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
-        assert.ok(m.hit() >= 1, '替身須實際被呼叫')
+        assert.strict.equal(m.hit(), 4, '首次加重試3次')
         assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to copy result file'))
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: 'EPERM', cause: undefined, keys: ['code'] }])
         assert.strict.deepEqual(snapTree(fd, []), old)
@@ -1846,6 +1874,108 @@ describe('fsError', function() {
         let r2 = await run(fds, { funDownloadEqs: eqsOf(a2) })
         assert.strict.deepEqual(r2.res, resOf({ modify: [idA] }))
         assert.strict.deepEqual(snapTree(fd, []), { [`${idA}.json`]: JSON.stringify(a2) })
+    })
+
+    //R-FSE-03: 取代舊結果遇檔案短暫被占用(防毒掃描等)時重試而成功, 不使該項延至下輪
+    it('test fsError: 預設funModify以暫存檔取代舊結果時前2次rename遭拒(短暫占用)者, 重試後該項成功而不留暫存檔', async () => {
+        let { fds, fd } = await setupOld('writeRenameBrief')
+        let m = mockFail('renameSync', 1, `${fd}/${idA}.json`, 'EPERM', 2)
+
+        let a2 = getEq(idA, '20.1')
+        let r1 = await run(fds, { funDownloadEqs: eqsOf(a2) })
+        assert.strict.deepEqual(r1.res, resOf({ modify: [idA] }))
+        assert.strict.deepEqual([m.hit(), m.calls()], [2, 3], '前2次遭拒, 第3次成功')
+        assert.strict.deepEqual(r1.evs, [])
+        assert.strict.deepEqual(snapTree(fd, []), { [`${idA}.json`]: JSON.stringify(a2) })
+        assert.strict.deepEqual(r1.current, { [idA]: getRec(a2) })
+    })
+
+    //R-FSE-03: 失敗後清除暫存檔亦遇短暫占用時重試清除, 不殘留
+    it('test fsError: 預設funAdd之rename持續遭拒且首次清除暫存檔亦遭拒時, 該項列failed且帶code, 重試次數用盡後不留暫存檔, 下輪成功', async () => {
+        let fds = initFolders('writeRenameClean')
+        let a = getEq(idA, '10.1')
+        let fd = `${fds.fdResult}/${idA}`
+        let m = mockFail('renameSync', 1, `${fd}/${idA}.json`, 'EBUSY')
+        let unlinkOri = fs.unlinkSync
+        let nDel = 0
+        let mu = mock.method(fs, 'unlinkSync', function(...args) {
+            if (typeof args[0] === 'string' && path.resolve(path.dirname(args[0])) === path.resolve(fd)) {
+                nDel++
+                if (nDel === 1) {
+                    let err = new Error(`EBUSY: mock failure, unlink '${args[0]}'`)
+                    err.code = 'EBUSY'
+                    throw err
+                }
+            }
+            return unlinkOri.apply(this, args)
+        })
+        mocks.push({ restore: () => mu.mock.restore() })
+
+        let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a) })
+        assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('add', idA) }))
+        assert.strict.deepEqual([m.hit(), nDel], [4, 2], '首次加重試3次; 清除重試1次')
+        assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: 'EBUSY', cause: undefined, keys: ['code'] }])
+        assert.strict.deepEqual(snapTree(fd, []), {})
+        assert.strict.deepEqual(r1.current, {})
+
+        m.restore()
+        let r2 = await run(fds, { funDownloadEqs: eqsOf(a) })
+        assert.strict.deepEqual(r2.res, resOf({ add: [idA] }))
+        assert.strict.deepEqual(snapTree(fd, []), { [`${idA}.json`]: JSON.stringify(a) })
+    })
+
+    //R-FSE-03: <id>.json之位置已是資料夾或連結者不寫入而失敗, 以wsemi之固定說明字串回報故錯誤無code
+    _.each([
+        { name: '資料夾', tag: 'folder', make: (fp) => fs.mkdirSync(fp) },
+        { name: '目錄連結', tag: 'junction', make: (fp, fdOut) => fs.symlinkSync(path.resolve(fdOut), fp, 'junction') },
+    ], (c) => {
+        it(`test fsError: 結果檔之位置為${c.name}時, 預設funAdd不取代它, 該項每輪列failed且錯誤無code, 移除後下輪成功`, async () => {
+            let fds = initFolders(`writeTar-${c.tag}`)
+            let fdOut = mkOutside(`writeTar-${c.tag}`)
+            let outside = snapTree(fdOut, [])
+            let a = getEq(idA, '10.1')
+            let fd = `${fds.fdResult}/${idA}`
+            let fp = `${fd}/${idA}.json`
+            fs.mkdirSync(fd)
+            c.make(fp, fdOut)
+            let isLink = lstatOri(fp).isSymbolicLink()
+
+            for (let k = 0; k < 2; k++) {
+                let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a) })
+                assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('add', idA) }))
+                assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(readdirOri(fd), [`${idA}.json`])
+                assert.strict.deepEqual([lstatOri(fp).isFile(), lstatOri(fp).isSymbolicLink()], [false, isLink])
+                assert.strict.deepEqual(snapTree(fdOut, []), outside)
+            }
+
+            if (isLink) {
+                fs.unlinkSync(fp)
+            }
+            else {
+                fs.rmdirSync(fp)
+            }
+            let r2 = await run(fds, { funDownloadEqs: eqsOf(a) })
+            assert.strict.deepEqual(r2.res, resOf({ add: [idA] }))
+            assert.strict.deepEqual(snapTree(fd, []), { [`${idA}.json`]: JSON.stringify(a) })
+        })
+    })
+
+    //R-FSE-03: 結果檔與fdDwStorage內之檔為同一檔(硬連結)時視為已寫入, 不另存新檔, 兩者續為同一檔
+    it('test fsError: 結果檔與fdDwStorage內之檔為同一檔(硬連結)時, 預設funModify列該項成功而不另存新檔, 兩者續為同一檔', async () => {
+        let { fds, fd } = await setupOld('writeHardlink')
+        let fpSrc = `${fds.fdDwStorage}/${idA}.json`
+        let fpTar = `${fd}/${idA}.json`
+        fs.unlinkSync(fpTar)
+        fs.linkSync(fpSrc, fpTar)
+
+        let a2 = getEq(idA, '20.1')
+        let r1 = await run(fds, { funDownloadEqs: eqsOf(a2) })
+        assert.strict.deepEqual(r1.res, resOf({ modify: [idA] }))
+        assert.strict.deepEqual(snapTree(fd, []), { [`${idA}.json`]: JSON.stringify(a2) })
+        assert.strict.deepEqual([lstatOri(fpSrc).nlink, lstatOri(fpTar).nlink], [2, 2])
+        fs.appendFileSync(fpSrc, ' ')
+        assert.strict.deepEqual(fs.readFileSync(fpTar, 'utf8'), `${JSON.stringify(a2)} `)
     })
 
     it('test fsError: 預設funModify成功後結果資料夾只剩新結果, 舊檔與子資料夾刪除, 目錄連結只移除連結本身', async () => {

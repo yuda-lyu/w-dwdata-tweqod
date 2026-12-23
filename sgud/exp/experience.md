@@ -9,7 +9,7 @@
 ## 2. 依賴改為單項失敗不中止本輪後之測試(2026-11-28,Gitea #216)
 
 - 單項 `funAdd` 拋錯之事件序列:`error` 之後多 1 筆 `warn` `fail-items-stage-main`,不再有 `cancel-stage-main`、`cancel-stage-beforeEnd`,console 只剩該項之錯誤。取消事件與取消訊息只在階段層級錯誤出現,以 `funDownloadEqs` 拋錯可重現;改寫斷言時另留一組階段層級錯誤之案,取消路徑才仍有測試。
-- 重試行為以下列觀察:預設 `funDownload`／`funGetCurrent` 下讀 `fdDwCurrent` 內各 `<id>.json`,預期 hash 為完整數據 JSON 之 md5。預設 `funDownload` 以 lodash `reverse` **就地反轉** `funDownloadEqs` 回傳之陣列,跨輪重用同一陣列之測試須回傳複本。
+- 重試行為以下列觀察:預設 `funDownload`／`funGetCurrent` 下讀 `fdDwCurrent` 內各 `<id>.json`,預期 hash 為完整數據 JSON 之 md5。預設 `funDownload` 反轉前先複製 `funDownloadEqs` 回傳之陣列(R-OPT-08,1.0.124 以前為就地反轉),測試可重用同一陣列。
 - 只改依賴版本時之「舊行為紅」:`npm pack <套件>@<舊版>` 解到 `./tmp/` 鏡像根之 `node_modules/<套件>/`(只放要換回之套件,其餘相依向上解析至本庫),以鏡像根為工作目錄跑 mocha。
 
 ## 3. wsemi 檔案函數回傳 `{ error }`,預設處理函數須檢查(2026-11-29,Gitea #216 下游配合)
@@ -29,7 +29,7 @@
 
 ## 5. 結果檔先寫後清(2026-11-29,R-FSE-03)
 
-- 逐位元組之原子取代:`wsemi` 之 `fsWriteTextAtomic` 寫入 utf-8 文字(非 utf-8 位元組會改變)、`fsRenameFile` 拒絕覆蓋既有檔,故以 `fsCopyFile` 複製到同資料夾之暫存檔再 `fs.renameSync` 取代;暫存檔須同資料夾(跨磁碟 `rename` 失敗)。
+- 逐位元組之原子取代:`wsemi` 之 `fsWriteTextAtomic` 寫入 utf-8 文字(非 utf-8 位元組會改變)、`fsRenameFile` 拒絕覆蓋既有檔,故曾自寫「`fsCopyFile` 複製到同資料夾之暫存檔再 `fs.renameSync` 取代」;暫存檔須同資料夾(跨磁碟 `rename` 失敗)。晚於 1.0.124 之版本改用 `wsemi` 之 `fsCopyFileSafe`(同作法,另有占用重試)。其改名重試使「只拒絕一次」之替身不再造成失敗,模擬改名失敗須持續拒絕,並以呼叫次數 4(首次加重試 3 次)確認重試用盡。
 - NTFS 上 `rename` 覆蓋僅大小寫不同之既有檔後,列舉得到的是新指定之名稱(Node 24 實測),故清舊檔可用名稱比對;仍先確認列舉含新結果才刪,以免任一檔案系統落地名稱不同時刪掉新結果。
 - **模擬寫入中途失敗**:替身 `fs.copyFileSync` 先對目的路徑寫出部分內容再拋錯,可同時驗出「直接覆寫目標檔」與「暫存檔未清」;只拋錯不寫內容時兩者皆測不出。
 - 本機(Windows、Node 24)之 `fs` 對尾端為點或空白之名稱照字面處理(建立、列舉、遞迴刪除、`rename` 皆只動該名稱本身)。

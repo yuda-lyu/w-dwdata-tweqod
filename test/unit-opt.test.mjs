@@ -107,7 +107,7 @@ describe('opt', function() {
     let eqA = { id: '114101', ml: '5.1', depth: '10.1' }
     let eqB = { id: '114102', ml: '5.2', depth: '10.2' }
 
-    //eqsOf, funDownloadEqs假數據, 回傳複本(預設funDownload會就地反轉陣列)
+    //eqsOf, funDownloadEqs假數據, 每輪回傳新陣列
     let eqsOf = (...eqs) => {
         return async() => [...eqs]
     }
@@ -184,8 +184,11 @@ describe('opt', function() {
                 let opt = { ...fds, timeToleranceRemove: v }
                 await runRound({ ...opt, funDownloadEqs: eqsOf(eqA, eqB) })
                 //預設funDownload累積保存(不因清單缺漏而刪除), 以自訂funDownload使下一輪判定eqA缺漏
-                await runRound({ ...opt, funDownload: async() => [{ id: eqB.id, hash: 'x' }] })
+                let res = await runRound({ ...opt, funDownload: async() => [{ id: eqB.id, hash: 'x' }] })
                 assert.strict.equal(fs.existsSync(path.join(fds.fdTagRemove, eqA.id)), num > 0)
+                //防抖只延後移除任務狀態: 不論有無啟用, 偵測到缺漏之當輪即呼叫funRemove而刪除結果
+                assert.strict.deepEqual(res.success.remove, [eqA.id])
+                assert.strict.equal(fs.existsSync(path.join(fds.fdResult, eqA.id)), false)
             })
         })
 
