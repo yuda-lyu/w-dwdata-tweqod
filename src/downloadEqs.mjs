@@ -33,8 +33,8 @@ let downloadEqs = async(token, opt = {}) => {
     //getJson, 使用nodejs內建fetch取得json數據
     let getJson = async(url) => {
 
-        //fetch
-        let res = await fetch(url)
+        //fetch, 逾時60秒(涵蓋回應本文之讀取)即拋錯, 避免對端不回應使該輪永不結束
+        let res = await fetch(url, { signal: AbortSignal.timeout(60000) })
 
         //check, fetch於非2xx時不拋錯, 須自行偵測
         if (!res.ok) {

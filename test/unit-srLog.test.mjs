@@ -1,3 +1,4 @@
+import './tools/netGuard.mjs'
 import _ from 'lodash-es'
 import w from 'wsemi'
 import assert from 'assert'

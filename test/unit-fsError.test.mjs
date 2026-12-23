@@ -1,3 +1,4 @@
+import './tools/netGuard.mjs'
 import fs from 'fs'
 import path from 'path'
 import util from 'util'
@@ -943,7 +944,10 @@ describe('fsError', function() {
     ], (c) => {
         it(`test fsError: ${c.k}之lstat遭拒(stat可取得)時工廠函數不reject且舊項之結果保留, ${c.msg ? '下載階段取消本輪' : '照常處理'}`, async () => {
             let { a, m, r } = await runAged(`ctor_${c.k}`, c.k, (fd) => deny(fd))
-            assert.ok(m.hit() >= 1, '替身須實際被呼叫')
+            //建構以stat(跟進連結)判定資料夾; fdDwStorage、fdResult本身於本輪亦不做lstat, 故只對另2者斷言替身被呼叫
+            if (c.msg) {
+                assert.ok(m.hit() >= 1, '替身須實際被呼叫')
+            }
             assert.strict.deepEqual(r.res, c.msg ? resOf({ msgCancel: 'error at proc-callfun-download' }) : resOf({ modify: [idB] }))
             assert.strict.deepEqual(r.errs.map(pickErr), c.msg ? [{ msg: c.msg, code: undefined, cause: undefined, keys: [] }] : [])
             assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a))
@@ -1524,21 +1528,31 @@ describe('fsError', function() {
             if (process.platform !== 'win32') {
                 this.skip() //磁碟代號之相對路徑只在Windows
             }
-            let drive = path.resolve('.').slice(0, 2) //該磁碟之目前目錄即本測試之工作目錄, 故<drive>/<id>落於磁碟根而不在其內
-            assert.ok(path.resolve(drive) !== path.resolve(`${drive}/`), '工作目錄須不為磁碟根')
-            let id = `no-such-item-${process.pid}-${Date.now()}`
-            let fpsRoot = [`${drive}/${id}`, `${drive}/${id}.json`]
-            assert.ok(fpsRoot.every((fp) => !fs.existsSync(fp)), '磁碟根不得有同名項目')
-            //建夾與寫檔至磁碟根之嘗試一律以替身攔下
-            let mk = mockFail('mkdirSync', 0, fpsRoot[0], 'EPERM')
-            let wr = mockFail('writeFileSync', 0, fpsRoot[1], 'EPERM')
-            let fds = initFolders(`driveRel-${key}`)
+            let fds = _.mapValues(initFolders(`driveRel-${key}`), (v) => path.resolve(v))
+            //以獨立之空資料夾為工作目錄: <drive>即該資料夾(不得為其他工作資料夾之上層, 否則建構即拒)
+            let fdCwd = path.resolve(`${fdRoot}/driveRel-${key}/cwd`)
+            fs.mkdirSync(fdCwd)
+            let cwd = process.cwd()
+            try {
+                process.chdir(fdCwd)
+                let drive = path.resolve('.').slice(0, 2) //該磁碟之目前目錄即本測試之工作目錄, 故<drive>/<id>落於磁碟根而不在其內
+                assert.ok(path.resolve(drive) !== path.resolve(`${drive}/`), '工作目錄須不為磁碟根')
+                let id = `no-such-item-${process.pid}-${Date.now()}`
+                let fpsRoot = [`${drive}/${id}`, `${drive}/${id}.json`]
+                assert.ok(fpsRoot.every((fp) => !fs.existsSync(fp)), '磁碟根不得有同名項目')
+                //建夾與寫檔至磁碟根之嘗試一律以替身攔下
+                let mk = mockFail('mkdirSync', 0, fpsRoot[0], 'EPERM')
+                let wr = mockFail('writeFileSync', 0, fpsRoot[1], 'EPERM')
 
-            let r = await run(fds, { [key]: drive, funDownloadEqs: eqsOf({ id, depth: '10.1' }) })
-            assert.strict.deepEqual(r.res, resOf({ failed: failedOf('add', id) }))
-            assert.strict.deepEqual(r.evs, evsItemFail('add', id, msg))
-            assert.strict.deepEqual([mk.hit(), wr.hit()], [0, 0])
-            assert.strict.deepEqual(fpsRoot.map((fp) => fs.existsSync(fp)), [false, false])
+                let r = await run(fds, { [key]: drive, funDownloadEqs: eqsOf({ id, depth: '10.1' }) })
+                assert.strict.deepEqual(r.res, resOf({ failed: failedOf('add', id) }))
+                assert.strict.deepEqual(r.evs, evsItemFail('add', id, msg))
+                assert.strict.deepEqual([mk.hit(), wr.hit()], [0, 0])
+                assert.strict.deepEqual(fpsRoot.map((fp) => fs.existsSync(fp)), [false, false])
+            }
+            finally {
+                process.chdir(cwd)
+            }
         })
     })
 

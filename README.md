@@ -147,6 +147,20 @@ console.log(fs.readFileSync('./_result/114116/114116.json', 'utf8'))
 
 ## Breaking changes
 
+### Invalid options and overlapping working folders are rejected, and the download times out
+Applies to the release after 1.0.123. `WDwdataTweqod` rejects, before any folder is created and before anything is downloaded, instead of silently using a default.
+
+- **Options are read from own properties only.** `opt` may be omitted, `undefined` or `null`; anything else that is not a plain object is rejected with `invalid opt: must be a readable object`. Before: inherited values were used, and any value was accepted as `opt`.
+- **`timeToleranceRemove`** must be a non-negative integer (a numeric string is accepted), otherwise `invalid opt.timeToleranceRemove: must be a non-negative integer`. Before: an invalid value such as `-1`, `'1h'` or `1.5` became `0` (debounce off), and `'0x10'` was read as `16`.
+- **The seven folder options** (`fdTagRemove`, `fdDwStorage`, `fdDwAttime`, `fdDwCurrent`, `fdResult`, `fdTaskCpActualSrc`, `fdTaskCpSrc`) must be non-blank strings without NUL characters when given, otherwise `invalid opt.<key>: must be a non-empty string` (or `a non-blank string`, or `must not contain a NUL character`). Before: an invalid value fell back to the default folder in the working directory, which was then created, written and cleared.
+- **The six functions** (`funDownloadEqs`, `funDownload`, `funGetCurrent`, `funAdd`, `funModify`, `funRemove`) must be functions when given, otherwise `invalid opt.<key>: must be a function`. Before: the default function ran instead, which can clear `fdDwAttime`, delete result folders and use your token.
+- **`token`** must be a non-blank string when neither `funDownload` nor `funDownloadEqs` is given, otherwise `invalid token: must be a non-blank string`. When either of them is given, `token` is not used and not checked. Before: a request was sent with the invalid token and every round was canceled with `error at proc-callfun-download`.
+- **The seven folders must not be the same or contain one another**, judged by their real location (symbolic links and junctions are followed; a path that does not exist yet is judged by its closest existing parent): `invalid working folders: they must not be the same or contain one another`. If the real location of one of them cannot be read (for example a dangling link or no permission): `invalid working folders: they must be paths whose real location can be read`. Before: nothing was checked, and, for example, the default `funDownload` emptied a `fdResult` placed inside `fdDwAttime`.
+- **A folder that cannot be created or is not a folder** rejects with `invalid <key>: can not be created or used as a folder`, with the system error code in `code` when there is one. `fdTagRemove` is checked only when `timeToleranceRemove` is greater than 0. Folders created before the failing one remain. Before: the failure was ignored at creation.
+- **The download** of the default `funDownloadEqs` times out after 60 seconds (including reading the response body) and is then treated like any other failed download: the round is canceled with `error at proc-callfun-download`. Before: a server that did not answer left the round running for ever.
+- **Item ids** such as `constructor`, `toString` or `__proto__` are processed like any other id by the default `funDownload`. Before: they canceled the round or were left out.
+- **Migration**: pass valid values or omit the option (`undefined` or `null`), give each folder its own location outside the others, and handle the rejection of `WDwdataTweqod`.
+
 ### A location that cannot be read is reported as a failure instead of being treated as empty or missing
 Applies to the release after 1.0.110. `wsemi` 1.9.105 and later answer "not a folder" when `lstat` is refused, and its `fsDeleteFolder` reports success when both `lstat` and `stat` are refused, so the default processing functions now check the cases where "not there" and "cannot be read" must not be confused.
 

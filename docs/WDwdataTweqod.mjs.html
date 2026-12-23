@@ -47,24 +47,24 @@
         <article>
             <pre class="prettyprint source linenums"><code>import fs from 'fs'
 import path from 'path'
-import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import reverse from 'lodash-es/reverse.js'
 import values from 'lodash-es/values.js'
 import isbol from 'wsemi/src/isbol.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import isp0int from 'wsemi/src/isp0int.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import ispm from 'wsemi/src/ispm.mjs'
-import cdbl from 'wsemi/src/cdbl.mjs'
 import haskey from 'wsemi/src/haskey.mjs'
 import str2md5 from 'wsemi/src/str2md5.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
+import genErr from 'wsemi/src/genErr.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsCopyFile from 'wsemi/src/fsCopyFile.mjs'
 import fsCleanFolder from 'wsemi/src/fsCleanFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fsCopyFolder from 'wsemi/src/fsCopyFolder.mjs'
+import fsIsPathOverlap from 'wsemi/src/fsIsPathOverlap.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsGetFileBasicHash from 'wsemi/src/fsGetFileBasicHash.mjs'
@@ -218,16 +218,22 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename)，之後才刪除`fdResult/&lt;id>`內其他項目；寫入失敗時舊結果不變
  *
- * @param {String} token 輸入氣象署OpenData之API用token字串
+ * 選項只讀opt之自有屬性(每鍵讀一次)；opt未給或為null視為全部未給，給了而非一般物件(陣列、函數、類別實例等)即reject(訊息`invalid opt: must be a readable object`)。fdTagRemove等七個資料夾、六個funXxx函數與timeToleranceRemove給了而無效即reject(訊息`invalid opt.&lt;鍵名>: must be &lt;種類描述>`)，未給(undefined與null)取預設；keepAllData與useShowLog無效時取預設
+ *
+ * 七個資料夾(fdTagRemove、fdDwStorage、fdDwAttime、fdDwCurrent、fdResult、fdTaskCpActualSrc、fdTaskCpSrc)任兩個不得相同或互相包含(依實際位置判定，跟進符號連結與junction，尚不存在者依最長之既存上層推算)，否則reject(訊息`invalid working folders: they must not be the same or contain one another`)；任一路徑之實際位置無從判定(如權限不足、懸空連結、指向檔案之junction)亦reject(訊息`invalid working folders: they must be paths whose real location can be read`)
+ *
+ * 上述檢測全部通過後才建立資料夾(fdTagRemove僅timeToleranceRemove大於0時建立)，故檢測不過時不會留下任何新建之資料夾；資料夾建不起來或路徑不是資料夾(指向資料夾之連結視為資料夾)即reject(訊息`invalid &lt;鍵名>: can not be created or used as a folder`，系統錯誤碼設於code，不帶路徑)，此時已建立之前面各資料夾仍保留
+ *
+ * @param {String} token 輸入氣象署OpenData之API用token字串，funDownload與funDownloadEqs皆未給時用於連線下載，須為非空白字串，否則reject；有給任一者不使用亦不檢核；下載之fetch逾時60秒(含回應本文之讀取)視同下載失敗而取消本輪
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Boolean} [opt.keepAllData=true] 輸入是否儲存全部資料，氣象署地震資料內Intensity可能常變更而觸發事件，可設定keepAllData=false只基於重要數據進行偵測。預設true
- * @param {String} [opt.fdTagRemove='./_tagRemove'] 輸入暫存標記為刪除數據資料夾字串，預設'./_tagRemove'
- * @param {String} [opt.fdDwStorage='./_dwStorage'] 輸入完整下載數據資料夾字串，預設'./_dwStorage'
- * @param {String} [opt.fdDwAttime='./_dwAttime'] 輸入當前下載供比對hash用之數據資料夾字串，預設'./_dwAttime'
- * @param {String} [opt.fdDwCurrent='./_dwCurrent'] 輸入已下載供比對hash用之數據資料夾字串，預設'./_dwCurrent'
- * @param {String} [opt.fdResult=`./_result`] 輸入已下載數據所連動生成數據資料夾字串，預設`./_result`
- * @param {String} [opt.fdTaskCpActualSrc='./_taskCpActualSrc'] 輸入任務狀態之來源端完整資料夾字串，預設'./_taskCpActualSrc'
- * @param {String} [opt.fdTaskCpSrc='./_taskCpSrc'] 輸入任務狀態之來源端資料夾字串，預設'./_taskCpSrc'
+ * @param {String} [opt.fdTagRemove='./_tagRemove'] 輸入暫存標記為刪除數據資料夾字串，須為非空白字串，預設'./_tagRemove'
+ * @param {String} [opt.fdDwStorage='./_dwStorage'] 輸入完整下載數據資料夾字串，須為非空白字串，預設'./_dwStorage'
+ * @param {String} [opt.fdDwAttime='./_dwAttime'] 輸入當前下載供比對hash用之數據資料夾字串，須為非空白字串，預設'./_dwAttime'
+ * @param {String} [opt.fdDwCurrent='./_dwCurrent'] 輸入已下載供比對hash用之數據資料夾字串，須為非空白字串，預設'./_dwCurrent'
+ * @param {String} [opt.fdResult=`./_result`] 輸入已下載數據所連動生成數據資料夾字串，須為非空白字串，預設`./_result`
+ * @param {String} [opt.fdTaskCpActualSrc='./_taskCpActualSrc'] 輸入任務狀態之來源端完整資料夾字串，須為非空白字串，預設'./_taskCpActualSrc'
+ * @param {String} [opt.fdTaskCpSrc='./_taskCpSrc'] 輸入任務狀態之來源端資料夾字串，須為非空白字串，預設'./_taskCpSrc'
  * @param {Object} [opt.srLog=null] 輸入事件紀錄物件，需提供函數info、warn與error，各接收一紀錄物件，供偵測數據變更時紀錄各階段事件，未提供時不進行紀錄，warn用於逐項處理有失敗之彙總(fail-items-stage-main)與更新fdDwCurrent時未套用之項(move-data-to-current)，預設null
  * @param {Boolean} [opt.useShowLog=true] 輸入是否於偵測過程將錯誤與取消訊息輸出至console布林值，預設true
  * @param {Function} [opt.funDownloadEqs=null] 輸入自定義下載地震數據函數，回傳資料陣列，預設null
@@ -236,7 +242,7 @@ let removeOthers = (fd, nameKeep) => {
  * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，須可重複執行，未給予時自fdDwStorage將`&lt;id>.json`寫入`fdResult/&lt;id>`(暫存檔加rename)，成功後刪除該資料夾內其他項目，預設null
  * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，須可重複執行，未給予時同funAdd之預設處理，預設null
  * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/&lt;id>`資料夾，該路徑沒有任何項目時視為已刪除，有項目但不是實體資料夾(檔案、符號連結、目錄連結，含Windows之掛載點型目錄連結)時不刪除且判為失敗，預設null
- * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，預設0，代表不使用
+ * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，須為非負整數(數字字串亦可)，預設0，代表不使用
  * @returns {Object} 回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel }(格式見w-dwdata-builder)
  * @example
  *
@@ -324,105 +330,101 @@ let removeOthers = (fd, nameKeep) => {
  */
 let WDwdataTweqod = async(token, opt = {}) => {
 
+    //rd, 讀取選項(wsemi getOptReader: 只讀opt之自有屬性, 每鍵只讀一次); K3例外之鍵(影響刪除時機、寫入與清空之目標或呼叫之函數)以嚴格讀取, 給了而無效即拋錯(本函數回傳之Promise reject), 未給(undefined與null)取預設; 其餘鍵無效取預設; 全部檢測通過後才建立任何資料夾
+    let rd = getOptReader('w-dwdata-tweqod WDwdataTweqod', opt)
+
+    //timeToleranceRemove, 刪除任務之防抖時長(ms), 0代表不使用; 數字字串照收, 非負整數以外(含'1h'、小數、負數、'0x10')拒絕
+    let timeToleranceRemove = rd.strictInt('timeToleranceRemove', 0, { min: 0 }, 'a non-negative integer')
+
     //keepAllData
-    let keepAllData = get(opt, 'keepAllData')
-    if (!isbol(keepAllData)) {
-        keepAllData = true
-    }
+    let keepAllData = rd('keepAllData', true, isbol, 'a boolean', 'true')
 
     //fdTagRemove, 暫存標記為刪除數據資料夾
-    let fdTagRemove = get(opt, 'fdTagRemove')
-    if (!isestr(fdTagRemove)) {
-        fdTagRemove = `./_tagRemove`
-    }
+    let fdTagRemove = rd.strictPath('fdTagRemove', './_tagRemove', { nonBlank: true })
 
     //fdDwStorage
-    let fdDwStorage = get(opt, 'fdDwStorage')
-    if (!isestr(fdDwStorage)) {
-        fdDwStorage = `./_dwStorage`
-    }
-    if (!fsIsFolder(fdDwStorage)) {
-        fsCreateFolder(fdDwStorage)
-    }
+    let fdDwStorage = rd.strictPath('fdDwStorage', './_dwStorage', { nonBlank: true })
 
     //fdDwAttime
-    let fdDwAttime = get(opt, 'fdDwAttime')
-    if (!isestr(fdDwAttime)) {
-        fdDwAttime = `./_dwAttime`
-    }
-    if (!fsIsFolder(fdDwAttime)) {
-        fsCreateFolder(fdDwAttime)
-    }
+    let fdDwAttime = rd.strictPath('fdDwAttime', './_dwAttime', { nonBlank: true })
 
     //fdDwCurrent
-    let fdDwCurrent = get(opt, 'fdDwCurrent')
-    if (!isestr(fdDwCurrent)) {
-        fdDwCurrent = `./_dwCurrent`
-    }
-    if (!fsIsFolder(fdDwCurrent)) {
-        fsCreateFolder(fdDwCurrent)
-    }
+    let fdDwCurrent = rd.strictPath('fdDwCurrent', './_dwCurrent', { nonBlank: true })
 
     //fdResult
-    let fdResult = get(opt, 'fdResult')
-    if (!isestr(fdResult)) {
-        fdResult = `./_result`
-    }
-    if (!fsIsFolder(fdResult)) {
-        fsCreateFolder(fdResult)
-    }
+    let fdResult = rd.strictPath('fdResult', './_result', { nonBlank: true })
 
     //fdTaskCpActualSrc, 儲存完整任務狀態資料夾
-    let fdTaskCpActualSrc = get(opt, 'fdTaskCpActualSrc')
-    if (!isestr(fdTaskCpActualSrc)) {
-        fdTaskCpActualSrc = `./_taskCpActualSrc`
-    }
-    if (!fsIsFolder(fdTaskCpActualSrc)) {
-        fsCreateFolder(fdTaskCpActualSrc)
-    }
+    let fdTaskCpActualSrc = rd.strictPath('fdTaskCpActualSrc', './_taskCpActualSrc', { nonBlank: true })
 
     //fdTaskCpSrc
-    let fdTaskCpSrc = get(opt, 'fdTaskCpSrc')
-    if (!isestr(fdTaskCpSrc)) {
-        fdTaskCpSrc = './_taskCpSrc'
-    }
-    if (!fsIsFolder(fdTaskCpSrc)) {
-        fsCreateFolder(fdTaskCpSrc)
-    }
+    let fdTaskCpSrc = rd.strictPath('fdTaskCpSrc', './_taskCpSrc', { nonBlank: true })
 
     //srLog
-    let srLog = get(opt, 'srLog', null)
+    let srLog = rd.read('srLog')
+    if (srLog === undefined) {
+        srLog = null
+    }
 
     //useShowLog
-    let useShowLog = get(opt, 'useShowLog')
-    if (!isbol(useShowLog)) {
-        useShowLog = true
-    }
+    let useShowLog = rd('useShowLog', true, isbol, 'a boolean', 'true')
 
-    //funDownloadEqs
-    let funDownloadEqs = get(opt, 'funDownloadEqs')
+    //funDownloadEqs, 給了而非函數即拒絕(不得改用預設函數: 預設函數會清空fdDwAttime、刪除結果資料夾、以token連網)
+    let funDownloadEqs = rd.strict('funDownloadEqs', null, isfun, 'a function')
 
     //funDownload
-    let funDownload = get(opt, 'funDownload')
+    let funDownload = rd.strict('funDownload', null, isfun, 'a function')
 
     //funGetCurrent
-    let funGetCurrent = get(opt, 'funGetCurrent')
+    let funGetCurrent = rd.strict('funGetCurrent', null, isfun, 'a function')
 
     //funAdd
-    let funAdd = get(opt, 'funAdd')
+    let funAdd = rd.strict('funAdd', null, isfun, 'a function')
 
     //funModify
-    let funModify = get(opt, 'funModify')
+    let funModify = rd.strict('funModify', null, isfun, 'a function')
 
     //funRemove
-    let funRemove = get(opt, 'funRemove')
+    let funRemove = rd.strict('funRemove', null, isfun, 'a function')
 
-    //timeToleranceRemove
-    let timeToleranceRemove = get(opt, 'timeToleranceRemove')
-    if (!isp0int(timeToleranceRemove)) {
-        timeToleranceRemove = 0
+    //token, 只由預設之funDownloadEqs使用: 兩個下載函數皆未給時為必須參數; 有給任一者不使用token故不檢核
+    if (funDownload === null &amp;&amp; funDownloadEqs === null &amp;&amp; !(isestr(token) &amp;&amp; token.trim() !== '')) {
+        throw new Error('invalid token: must be a non-blank string')
     }
-    timeToleranceRemove = cdbl(timeToleranceRemove)
+
+    //check, 七個資料夾任兩個不得相同或互相包含(依實際位置, 跟進連結; 尚不存在者依最長之既存上層推算): 預設funDownload會清空fdDwAttime, 同步至fdDwCurrent會刪除其內之項目
+    let isOverlap
+    try {
+        isOverlap = fsIsPathOverlap([fdTagRemove, fdDwStorage, fdDwAttime, fdDwCurrent, fdResult, fdTaskCpActualSrc, fdTaskCpSrc])
+    }
+    catch (err) {
+        throw new Error('invalid working folders: they must be paths whose real location can be read')
+    }
+    if (isOverlap) {
+        throw new Error('invalid working folders: they must not be the same or contain one another')
+    }
+
+    //prepFolder, 建立資料夾(已為資料夾或指向資料夾之連結者不動); 建不起來或不是資料夾時拋固定訊息(不帶路徑與原錯誤訊息, 系統錯誤碼設於code), 格式同w-data-scheduler
+    let prepFolder = (fd, name) => {
+        try {
+            chkFsResult(fsCreateFolder(fd, { followLink: true }), 'failed to create folder')
+        }
+        catch (err) {
+            let msg = `invalid ${name}: can not be created or used as a folder`
+            throw err.code ? genErr(err.code, msg) : new Error(msg)
+        }
+    }
+
+    //建立資料夾(選項與資料夾關係已全部檢測通過); fdTagRemove只於啟用防抖時使用
+    if (timeToleranceRemove > 0) {
+        prepFolder(fdTagRemove, 'fdTagRemove')
+    }
+    prepFolder(fdDwStorage, 'fdDwStorage')
+    prepFolder(fdDwAttime, 'fdDwAttime')
+    prepFolder(fdDwCurrent, 'fdDwCurrent')
+    prepFolder(fdResult, 'fdResult')
+    prepFolder(fdTaskCpActualSrc, 'fdTaskCpActualSrc')
+    prepFolder(fdTaskCpSrc, 'fdTaskCpSrc')
 
     //treeFilesAndGetHashs
     let treeFilesAndGetHashs = (fd) => {
@@ -476,8 +478,8 @@ let WDwdataTweqod = async(token, opt = {}) => {
         //ltdtHashOld, 數據來源為fdDwCurrent, 故為舊hash數據清單
         let ltdtHashOld = treeFilesAndGetHashs(fdDwAttime)
 
-        //kpHash, 基於舊hash數據建構字典物件
-        let kpHash = {}
+        //kpHash, 基於舊hash數據建構字典物件; 原型為null使主鍵值'__proto__'、'constructor'等亦為一般鍵, 且鍵之次序同一般物件
+        let kpHash = Object.create(null)
         each(ltdtHashOld, (v) => {
             kpHash[v.id] = v
         })
@@ -683,7 +685,7 @@ export default WDwdataTweqod
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:58:42 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 20:36:01 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

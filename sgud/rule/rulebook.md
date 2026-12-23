@@ -26,8 +26,8 @@
 ## 3. 預設處理函數之檔案錯誤
 
 > 需求出處:Gitea #216 之逐項失敗重試須對預設處理函數有效(排程第 712 項);共用判定改用 `wsemi`(排程第 725、728、731 項)。`wsemi` 之檔案函數(`fsCopyFile`、`fsCopyFolder`、`fsCleanFolder`、`fsCreateFolder`、`fsDeleteFolder` 等)失敗時**回傳 `{ error }` 而不拋錯**,不檢查者失敗會被當成成功。
-> 盤點指令(`src` 內此類呼叫除建構期建夾外,每處須包在 `wsemi` 之 `chkFsResult(…)` 內;`replaceFile` 內之 `fsCopyFile` 由其呼叫端以 `chkFsResult` 檢查回傳):`git grep -nE "fs(Clean|Copy|Create|Delete|Rename|Sync|Write)[A-Za-z]*\(" -- src`
-> 判定類之盤點指令(`src` 內只許 `wsemi` 之 `isFileName`、`isPathInside`、`fsIsFolder` 做名稱、包含關係與實體資料夾判定;`lstatSync` 只許 R-FSE-03 之移除分支與 R-FSE-04 之 `getEntryResult`;`readdirSync` 只許 `removeOthers` 與 R-FSE-09 之 `getListResult`):`git grep -nE "isFileName\(|isPathInside\(|fsIsFolder\(|lstatSync|statSync|readdirSync|path\.relative|isDirectory\(" -- src`
+> 盤點指令(`src` 內此類呼叫(含建構期 `prepFolder` 之建夾)每處須包在 `wsemi` 之 `chkFsResult(…)` 內;`replaceFile` 內之 `fsCopyFile` 由其呼叫端以 `chkFsResult` 檢查回傳):`git grep -nE "fs(Clean|Copy|Create|Delete|Rename|Sync|Write)[A-Za-z]*\(" -- src`
+> 判定類之盤點指令(`src` 內只許 `wsemi` 之 `isFileName`、`isPathInside`、`fsIsFolder` 做名稱、包含關係與實體資料夾判定;`lstatSync` 只許 R-FSE-03 之移除分支與 R-FSE-04 之 `getEntryResult`;`readdirSync` 只許 `removeOthers` 與 R-FSE-09 之 `getListResult`;建構期之工作資料夾關係另用 `wsemi` 之 `fsIsPathOverlap`,見 R-OPT-04):`git grep -nE "isFileName\(|isPathInside\(|fsIsFolder\(|lstatSync|statSync|readdirSync|path\.relative|isDirectory\(" -- src`
 > `wsemi` ≥ 1.9.105 之 `fsIsFolder` 於 `lstat` 遭拒時回傳 `false`(不拋錯,不論 `stat` 成否),故 `false` 含「沒有項目」、「不是資料夾」、「無法判定」三者;凡三者須分辨之站點(R-FSE-03、R-FSE-04)另以 `getEntryResult` 判定。
 
 | 條號 | 規則 | 判準 / 對應測試 | 狀態 |
@@ -39,7 +39,7 @@
 | R-FSE-05 | 預設處理函數之**主鍵值字串化後須為單一名稱**:判定用 `wsemi` 之 `isFileName`(平台依 `process.platform`:非空、非 `.` 與 `..`、不含 `/`、反斜線與 NUL;**Windows 另不得含冒號、`<`、`>`、`"`、`\|`、`?`、`*` 與控制字元**,其他平台容許),且 `wsemi` 之 `isPathInside(<資料夾>, <資料夾>/<id>)` 成立(嚴格位於該資料夾內;以 `..` 起首之單一名稱照收)。尾端點／空白、保留裝置名不另拒(不開 `win32Strict`)。本庫不另寫名稱判定。**於任何檔案操作之前**。預設 `funDownload`(`fdDwStorage` 與 `fdDwAttime` 兩者皆須成立)對不符之項不寫任何檔而仍列入清單(雜湊為完整數據字串之 md5),不中止本輪;預設 `funRemove`、`funAdd`、`funModify`(經 `getFdResultItem`)對不符之項拋固定訊息 `invalid id for result folder`(不帶主鍵值)而列 `failed` | `test/unit-fsError.test.mjs`:3 個逐項函數各 7 種跨平台不符之主鍵值(結果資料夾內、旁邊與上層之內容不變,其他項照常);預設 `funDownload` 之新增與變更各 7 種;雜湊相同視為未變更;`..` 起首、數字型別、Windows 允許之標點、空白、DEL、非 ASCII 之主鍵值照常;Windows 上冒號 5 寫法與禁用字元、控制字元 9 種經 3 個逐項函數與預設 `funDownload` 各案及混合一輪之案(本輪不取消、他項照常;非 Windows 略過);注入 `process.platform` 之表列案(`win32` 拒收、`linux`／`darwin` 收下,各經 4 個預設函數;跨平台不符者各平台拒收);磁碟代號相對路徑之 `fdResult`／`fdDwStorage`(僅 `isPathInside` 擋得到);布林主鍵值之字串化案。拿掉任一檢查、平台反轉或固定、不字串化等變異使該檔轉紅;拿掉 `fdDwAttime` 之 `isPathInside`(該資料夾若為磁碟代號相對路徑,清空階段即作用於工作目錄,不設測試)與逐項判定不先字串化(比對階段只放行字串與有限數字)兩項為等價,以固定種子隨機對拍確認 | 已做 |
 | R-FSE-06 | **選項 `fdResultTemp` 已移除**:不讀取、不建立、不清空、不寫入,傳入者比照其他未知選項忽略(所指之檔案或連結不影響本輪);本庫不傳 `funAfterStart`、`funBeforeEnd` 給建構器(其事件由建構器與排程器發出,序列不變)。跨套件規格〈輸入參數之檢測機制〉V6(草案,已移除之鍵給了即無效)本版不採,本庫導入輸入檢測機制時一併依 V6 | `test/unit-fsError.test.mjs`:未傳與傳入不存在之路徑皆不建立;傳入之資料夾不清空亦不寫入;傳入檔案、目錄連結、懸空目錄連結不影響兩輪且不變。事件序列:`test/unit-once.test.mjs`、`test/unit-srLog.test.mjs`。恢復讀取建夾、開始或結束前清空之變異使 `unit-fsError` 轉紅 | 已做 |
 | R-FSE-07 | 依賴 `wsemi` ≥ 1.9.86(`isFileName`、`isPathInside`、`chkFsResult`;`fsIsFolder` 不認掛載點型目錄連結) | `package.json` 之版本範圍;本庫舊碼配 `wsemi` 1.9.85 跑現行 `unit-fsError`,Windows 禁用字元與掛載點型目錄連結各案轉紅 | 已做 |
-| R-FSE-08 | `fdDwAttime`、`fdDwCurrent` 為掛載點型目錄連結時預設 `funDownload` 取消本輪(訊息依 R-FSE-02,行為由 `wsemi` 之清空與複製提供);任務狀態夾(`fdTaskCpActualSrc`、`fdTaskCpSrc`)無法建立或作為資料夾使用時,**本庫工廠函數回傳之 Promise 以固定訊息 `invalid fdTaskCp…: can not be created or used as a folder` reject**(不帶路徑,系統錯誤碼才有 `code`),不回傳事件物件、不呼叫 `funDownload`(行為由 `w-data-scheduler` 建構期提供,依賴 `w-dwdata-builder` ≥ 1.1.49〔其依賴 `w-data-scheduler` ≥ 1.0.80〕;本庫不包裝該拒絕) | `test/unit-fsError.test.mjs`:2 個資料夾各 1 案(指向處與結果不變)、任務狀態夾被檔案占用 2 案(呼叫不同步拋錯、Promise reject 之訊息與自有屬性、不下載亦無紀錄、整棵夾具不變、排除後可建構並處理);該 2 案對 `w-dwdata-builder` 1.1.48＋`w-data-scheduler` 1.0.79 轉紅 | 已做 |
+| R-FSE-08 | `fdDwAttime`、`fdDwCurrent` 為掛載點型目錄連結時預設 `funDownload` 取消本輪(訊息依 R-FSE-02,行為由 `wsemi` 之清空與複製提供);任務狀態夾(`fdTaskCpActualSrc`、`fdTaskCpSrc`)無法建立或作為資料夾使用時,**本庫工廠函數回傳之 Promise 以固定訊息 `invalid fdTaskCp…: can not be created or used as a folder` reject**(不帶路徑,系統錯誤碼才有 `code`),不回傳事件物件、不呼叫 `funDownload`(本庫建構期檢查見 R-OPT-05,訊息與 `w-data-scheduler` 建構期相同) | `test/unit-fsError.test.mjs`:2 個資料夾各 1 案(指向處與結果不變)、任務狀態夾被檔案占用 2 案(呼叫不同步拋錯、Promise reject 之訊息與自有屬性、不下載亦無紀錄、整棵夾具不變、排除後可建構並處理) | 已做 |
 | R-FSE-09 | **清單為空時須確認確實為空**(讀不到不當成空):`src` 之 2 處 `fsTreeFolder`(R-WS-01)取得空清單時以 `getListResult`(`fs.readdirSync`)複核,夾內有項目或讀取拋錯即拋 `failed to list fdDwAttime`／`failed to list fdDwCurrent` 而取消本輪。理由:`fsTreeFolder` 於內部複核該夾狀態不成立(如 `lstat` 遭拒)時回傳空陣列而不拋錯,據空清單比對會把本次下載未含之舊項判為刪除(刪其結果)或把全部項目判為新增 | `test/unit-fsError.test.mjs`:2 處各以「清單為空而夾內有項目」之案(`fdDwCurrent` 另有「再次讀取遭拒」之案),以及 `fdDwAttime`、`fdDwCurrent` 任一次 `lstat` 遭拒時舊項不被判為刪除且結果保留之掃描案 | 已做 |
 
 ## 4. 地震時間欄位(`time`、`timeTag`、`timeRec`)
@@ -54,3 +54,27 @@
 | R-TIME-02 | `originTime` 之 `' '` 改為 `'T'` 後須通過 `wsemi` 之 `istime`(原即以 `T` 分隔者亦收),否則拋固定訊息 `無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'`(不回顯值、不另輸出該筆紀錄)而本輪取消,同缺欄位之既有處置;不得產出 `Invalid Date` 或把不存在之日進位為他日。本庫不另寫曆法檢查。**此檢查置於規模欄位檢查之後**:原本即因缺或錯規模欄位而拋錯之紀錄仍拋原訊息 | 同檔:16 種不可解讀之值(不存在之日、超界之月時分秒、缺秒、只有日期、斜線、多餘空白、已帶時區、帶毫秒)× 6 時區;時間與規模欄位皆不可用 2 筆;同批含不可解讀值時本輪取消、可解讀之項亦無結果 1 案 | 已做 |
 | R-TIME-03 | `originTime` 缺、空字串或非字串之分支與訊息 `無法取得originTime[<值>]` 不變 | 同檔:4 種 × 6 時區 | 已做 |
 | R-TIME-04 | 依賴 `wsemi` ≥ 1.9.97 | `package.json` 之版本範圍 | 已做 |
+
+## 5. 選項讀取、資料夾關係、下載逾時(R-OPT-01～07)
+
+> 需求出處:排程第 1098 項(刪除防抖時長與資料夾選項給錯值靜默改用預設、自訂函數給錯即改跑會刪檔之預設函數、資料夾互相包含無檢查、下載無逾時);寫法與訊息同 `w-data-scheduler`。
+> 盤點指令:`git grep -nE "rd[.(]" -- src/WDwdataTweqod.mjs` 須為 17 處(每一公開選項鍵各 1 處)、`git grep -nE "get\(opt" -- src/WDwdataTweqod.mjs` 須無輸出;`git grep -n "fetch(" -- src` 僅 `src/downloadEqs.mjs` 1 處且帶 `AbortSignal.timeout(60000)`;`git grep -nE "prepFolder\(" -- src/WDwdataTweqod.mjs` 須為 7 處(每一資料夾各 1)。
+
+| 條號 | 規則 | 判準 / 對應測試 | 狀態 |
+|---|---|---|---|
+| R-OPT-01 | 選項一律經 `wsemi` `getOptReader`(名稱 `'w-dwdata-tweqod WDwdataTweqod'`):只讀 `opt` 之自有屬性、每鍵讀一次;`opt` 未給或 `null` 視為全部未給,給了而非一般物件即 reject `invalid opt: must be a readable object` | `test/unit-opt.test.mjs`〈opt object〉:陣列、函數、數字、字串、布林、`Map`、類別實例、繼承屬性之物件、已撤銷之 Proxy;`Object.prototype` 上之 `fdResult`／`fdDwStorage`／`timeToleranceRemove`／`funRemove` 不被採用 | 已做 |
+| R-OPT-02 | 嚴格讀取(給了而無效即 reject,`undefined`／`null` 取預設):`timeToleranceRemove`(非負整數,數字字串照收)、七個資料夾(`rd.strictPath`,`nonBlank`)、六個函數(`a function`);`keepAllData`、`useShowLog` 無效取預設;`srLog` 原樣(未給為 `null`);`token` 於 `funDownload`、`funDownloadEqs` 皆未給時為必須參數,非非空白字串即 reject `invalid token: must be a non-blank string`(有給任一者不使用故不檢核) | `test/unit-opt.test.mjs`:〈timeToleranceRemove〉〈folders〉〈functions〉〈keepAllData and useShowLog〉(含 `opt.debug` 為 true 時之警告字樣) | 已做 |
+| R-OPT-03 | 次序:全部選項檢測 → 資料夾關係檢測 → 建立資料夾 → 建構器;任何一項檢測不過不得留下任何新建之資料夾、不下載 | 同檔各 reject 案比對夾具樹(`expectRejectClean`)與 `fetch` 呼叫次數;〈選項檢測先於資料夾關係檢測〉 | 已做 |
+| R-OPT-04 | 七個資料夾任兩個相同或互相包含(依實際位置,`wsemi` `fsIsPathOverlap`,跟進 junction)即 reject `invalid working folders: they must not be the same or contain one another`;函數拋錯 reject `invalid working folders: they must be paths whose real location can be read`(不得當成沒有重疊) | 同檔〈folder relation〉:21 組 × 3 關係、前綴相同而不包含者放行、`..`、相對／絕對、大小寫(Windows)、junction(連到另一夾之內與對調、兩 junction 指同一夾、懸空、不重疊者放行)、7 鍵之 `realpathSync.native` 遭拒 | 已做 |
+| R-OPT-05 | 本庫建立資料夾(`fdTagRemove` 僅 `timeToleranceRemove` > 0)以 `fsCreateFolder(…, { followLink: true })` 並檢查回傳;建不起來或不是資料夾即 reject `invalid <鍵名>: can not be created or used as a folder`,系統錯誤碼設於 `code`、不帶路徑(同 `w-data-scheduler` 之 `mkFolderErr`);先前已建立之資料夾保留 | 同檔〈folder creation〉:7 鍵 ×(該路徑為檔案、建立遭拒 `EPERM`)、上層為檔案、`timeToleranceRemove` 為 1 時 `fdTagRemove` 為檔案即 reject、為 0 時不受影響 | 已做 |
+| R-OPT-06 | 下載之 `fetch` 帶 `AbortSignal.timeout(60000)`(含回應本文);逾時同其他下載失敗(resolve `undefined`),紀錄不含 token | `test/unit-download.test.mjs`(本機夾具伺服器、`AbortSignal.timeout` 與 `fetch` 替身,不連外) | 已做 |
+| R-OPT-07 | 預設 `funDownload` 之字典為 `Object.create(null)`:原型鍵名之主鍵值如一般主鍵;清單次序同一般物件(整數樣之鍵遞增在前) | `test/unit-keys.test.mjs` | 已做 |
+
+## 6. 測試不連外(R-TEST-01)
+
+> 來由:本套件之缺陷或變異使 `funDownloadEqs` 未被採用時(例:`opt` 整個未讀),會退回預設下載而連到氣象署。
+> 盤點指令:`git grep --untracked -L "netGuard" -- "test/*.test.mjs"` 只列出 `test/unit-originTime.test.mjs`(它以子行程跑 `test/tools/originTimeRunner.mjs`,該檔自帶 `fetch` 替身)。
+
+| 條號 | 規則 | 判準 / 對應測試 | 狀態 |
+|---|---|---|---|
+| R-TEST-01 | 呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(全域 `fetch` 只放行 `http://127.0.0.1:`,其餘拒絕);新增測試檔比照 | 盤點指令;以變異「`getOptReader` 不傳 `opt`」跑全套時,對外 `fetch` 為 0 次(2026-12-23 以斷網預載之複本量得:加守門前 234 次、加後 0 次) | 已做 |

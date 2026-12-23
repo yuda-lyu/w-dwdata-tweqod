@@ -1,3 +1,4 @@
+import './tools/netGuard.mjs'
 import fs from 'fs'
 import crypto from 'crypto'
 import _ from 'lodash-es'

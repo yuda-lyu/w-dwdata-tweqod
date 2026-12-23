@@ -1,3 +1,4 @@
+import './tools/netGuard.mjs'
 import fs from 'fs'
 import path from 'path'
 import { mock } from 'node:test'

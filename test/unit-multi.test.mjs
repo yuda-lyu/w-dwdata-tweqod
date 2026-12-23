@@ -1,3 +1,4 @@
+import './tools/netGuard.mjs'
 import w from 'wsemi'
 import assert from 'assert'
 import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
