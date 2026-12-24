@@ -39,6 +39,7 @@
 
 - 依賴:`w-dwdata-builder` ^1.1.73、`wsemi` ^1.9.125;`w-package-tools` ^1.1.42(devDependencies)。
 - 測試:`npm test`(10 檔 578 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔冒號與禁用字元、磁碟代號相對路徑、掛載點型目錄連結、junction 之資料夾關係〕於其他平台略過,平台判定另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(平行約 25 秒);本套件無 e2e。呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(規則帳本 R-TEST-01)。
+- 測試期望已隨 `w-data-scheduler` 新版更新:晚於 1.0.104 之版本其 `error` 事件帶原錯誤之 `code`,期望值依造成該失敗之系統錯誤碼寫明(無代碼者不得有此欄);以 1.0.104 執行時 `unit-fsError` 12 案為紅。
 - 回饋與提案見 `sgud/feedback/feedback.md`。
 
 ## 6. 選項檢測、資料夾關係、下載逾時、下載清單

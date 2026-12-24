@@ -232,12 +232,12 @@ describe('fsError', function() {
         return { msg: err.message, code: err.code, cause: err.cause, keys: Object.keys(err) }
     }
 
-    //evsItemFail, 單項失敗時預期之紀錄: 該項之error紀錄(訊息為固定詞彙)與1筆warn彙總紀錄
-    let evsItemFail = (mode, id, msg) => {
+    //evsItemFail, 單項失敗時預期之紀錄: 該項之error紀錄(訊息為固定詞彙; code為造成該失敗之系統錯誤碼, 未給即原錯誤無代碼而紀錄不得有code欄位)與1筆warn彙總紀錄(不帶code)
+    let evsItemFail = (mode, id, msg, code) => {
         let event = { add: 'proc-add-callfun-add', modify: 'proc-diff-callfun-modify', remove: 'proc-remove-callfun-remove' }[mode]
         let item = { id, mode, event, msg: { add: 'funAdd failed', modify: 'funModify failed', remove: 'funRemove failed' }[mode] }
         return [
-            { type: 'error', event, id, msg },
+            { type: 'error', event, id, ...(code === undefined ? {} : { code }), msg },
             { type: 'warn', event: 'fail-items-stage-main', numFail: 1, items: [item], msg: 'some items failed' },
         ]
     }
@@ -252,10 +252,10 @@ describe('fsError', function() {
         return { success: { add, modify, remove }, failed, msgCancel }
     }
 
-    //evsCancelDownload, 下載階段拋錯時預期之紀錄: 取消本輪
-    let evsCancelDownload = (msg) => {
+    //evsCancelDownload, 下載階段拋錯時預期之紀錄: 取消本輪; code為造成該錯誤之系統錯誤碼, 未給即原錯誤無代碼而紀錄不得有code欄位
+    let evsCancelDownload = (msg, code) => {
         return [
-            { type: 'error', event: 'proc-callfun-download', msg },
+            { type: 'error', event: 'proc-callfun-download', ...(code === undefined ? {} : { code }), msg },
             { type: 'info', event: 'cancel-stage-main', msg: 'error at proc-callfun-download' },
             { type: 'info', event: 'cancel-stage-beforeEnd', msg: 'error at proc-callfun-download' },
         ]
@@ -346,7 +346,7 @@ describe('fsError', function() {
         let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a) })
         assert.strict.deepEqual(m.hit(), 1)
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('add', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('add', idA, 'failed to create result folder'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('add', idA, 'failed to create result folder', 'EPERM'))
         assert.strict.deepEqual(r1.current, {})
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to create result folder', code: 'EPERM', cause: undefined, keys: ['code'] }])
         let s = util.inspect(r1.errs[0])
@@ -367,7 +367,7 @@ describe('fsError', function() {
         let r1 = await run(fds, { funDownloadEqs: eqsOf(a) })
         assert.ok(m.hit() >= 1, '替身須實際被呼叫')
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('add', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('add', idA, 'failed to clean result folder'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('add', idA, 'failed to clean result folder', 'EPERM'))
         assert.strict.deepEqual(r1.current, {})
 
         m.restore()
@@ -401,7 +401,7 @@ describe('fsError', function() {
         let r1 = await run(fds, { funDownloadEqs: eqsOf(a2) })
         assert.strict.deepEqual(m.hit(), 1)
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to create result folder'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to create result folder', 'EPERM'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
 
         let r2 = await run(fds, { funDownloadEqs: eqsOf(a2) })
@@ -417,7 +417,7 @@ describe('fsError', function() {
         let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a2) })
         assert.ok(m.hit() >= 1, '替身須實際被呼叫')
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to clean result folder'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to clean result folder', 'EBUSY'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
         assert.strict.deepEqual(_.pick(snapTree(fd, []), [`${idA}.json`, 'extra.txt']), { [`${idA}.json`]: JSON.stringify(a2), 'extra.txt': 'extra old' })
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to clean result folder', code: 'EBUSY', cause: undefined, keys: ['code'] }])
@@ -439,7 +439,7 @@ describe('fsError', function() {
         let r1 = await run(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
         assert.ok(m.hit() >= 1, '替身須實際被呼叫')
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('remove', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('remove', idA, 'failed to delete result folder'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('remove', idA, 'failed to delete result folder', 'EPERM'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
         assert.strict.deepEqual(r1.result, getRes(a, b))
 
@@ -461,7 +461,7 @@ describe('fsError', function() {
         let r1 = await run(fds, { funDownloadEqs: eqsOf(a2) })
         assert.ok(m.hit() >= 1, '替身須實際被呼叫')
         assert.strict.deepEqual(r1.res, resOf({ msgCancel: 'error at proc-callfun-download' }))
-        assert.strict.deepEqual(r1.evs, evsCancelDownload('failed to clean fdDwAttime'))
+        assert.strict.deepEqual(r1.evs, evsCancelDownload('failed to clean fdDwAttime', 'EPERM'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
         assert.strict.deepEqual(r1.result, getRes(a))
 
@@ -482,7 +482,7 @@ describe('fsError', function() {
         let r1 = await run(fds, { funDownloadEqs: eqsOf(b) })
         assert.ok(m.hit() >= 1, '替身須實際被呼叫')
         assert.strict.deepEqual(r1.res, resOf({ msgCancel: 'error at proc-callfun-download' }))
-        assert.strict.deepEqual(r1.evs, evsCancelDownload('failed to copy fdDwCurrent to fdDwAttime'))
+        assert.strict.deepEqual(r1.evs, evsCancelDownload('failed to copy fdDwCurrent to fdDwAttime', 'EPERM'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
         assert.strict.deepEqual(r1.result, getRes(a, b))
 
@@ -696,7 +696,7 @@ describe('fsError', function() {
             assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('remove', idA) }))
             assert.ok(d.hit() >= 2, '資料夾判定與有無項目之確認皆須遇到替身')
             d.restore()
-            assert.strict.deepEqual(r1.evs, evsItemFail('remove', idA, 'failed to delete result folder'))
+            assert.strict.deepEqual(r1.evs, evsItemFail('remove', idA, 'failed to delete result folder', 'EACCES'))
             assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to delete result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
             chkErrNoLeak(r1.errs[0])
             assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
@@ -1822,7 +1822,7 @@ describe('fsError', function() {
         let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a2) })
         assert.ok(m.hit() >= 1, '替身須實際被呼叫')
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to copy result file'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to copy result file', 'ENOSPC'))
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: 'ENOSPC', cause: undefined, keys: ['code'] }])
         assert.strict.deepEqual(snapTree(fd, []), old)
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
@@ -1846,7 +1846,7 @@ describe('fsError', function() {
         let r1 = await run(fds, { funDownloadEqs: eqsOf(a) })
         assert.ok(m.hit() >= 1, '替身須實際被呼叫')
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('add', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('add', idA, 'failed to copy result file'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('add', idA, 'failed to copy result file', 'EIO'))
         assert.strict.deepEqual(snapTree(fd, []), old)
         assert.strict.deepEqual(r1.current, {})
 
@@ -1865,7 +1865,7 @@ describe('fsError', function() {
         let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a2) })
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('modify', idA) }))
         assert.strict.equal(m.hit(), 4, '首次加重試3次')
-        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to copy result file'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to copy result file', 'EPERM'))
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: 'EPERM', cause: undefined, keys: ['code'] }])
         assert.strict.deepEqual(snapTree(fd, []), old)
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
