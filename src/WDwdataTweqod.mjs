@@ -30,7 +30,8 @@ import downloadEqs from './downloadEqs.mjs'
 
 
 //getEntryResult, 以lstat(不跟隨連結)確認路徑上有無項目, 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 有項目回傳{ found: true }, 沒有項目(lstat回報ENOENT、ENOTDIR)回傳{ found: false }, 無法判定(lstat之其他錯誤)回傳{ error }
-//不以wsemi之fsIsFolder、fsExists代替: fsIsFolder於lstat遭拒時回傳false; fsExists(fsDeleteFolder與fsCreateFolder之前置檢查)於lstat與stat皆遭拒時回傳false(fsDeleteFolder回成功), 皆分不出「沒有項目」與「無法判定」
+//不以wsemi之fsIsFolder、fsExists代替: fsIsFolder於lstat遭拒時回傳false, fsExists於lstat與stat皆遭拒時回傳false, 皆分不出「沒有項目」與「無法判定」
+//fsCreateFolder、fsDeleteFolder自1.9.128起讀不到狀態即回error並帶系統錯誤碼, 但建立前之判定與刪除後之確認仍須由本函數為之
 let getEntryResult = (fp) => {
 
     try {
@@ -56,7 +57,7 @@ let getNoEntryResult = (fp) => {
 }
 
 
-//getListResult, fsTreeFolder之清單vfps為空時確認資料夾fd確實沒有項目: fsTreeFolder列舉前複核fd之狀態不成立(如lstat遭拒)時回傳空陣列而不拋錯, 據空清單比對會把舊項判為刪除; 回傳形式同getEntryResult
+//getListResult, fsTreeFolder之清單vfps為空時確認資料夾fd確實沒有項目, 據不實之空清單比對會把舊項判為刪除: fsTreeFolder讀不到fd時會拋錯(wsemi自1.9.128起帶系統錯誤碼), 較舊之版本曾回傳空陣列而不拋錯, 故留作防護; 回傳形式同getEntryResult
 let getListResult = (fd, vfps) => {
 
     try {
@@ -136,7 +137,7 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 預設之funDownload、funRemove、funAdd、funModify，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload失敗者取消本輪
  *
- * 預設處理函數要求主鍵值id字串化後為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL；Windows另不得含冒號、`<`、`>`、`"`、`|`、`?`、`*`與控制字元)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案，本輪不取消、其他項照常處理；例外：主鍵值不是非空字串或有限數字(如`''`、`null`、`undefined`、`NaN`)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent
+ * 預設處理函數要求主鍵值id字串化後為單一名稱(非空、非`.`與`..`、不含`/`、反斜線與NUL；Windows另不得含冒號、`<`、`>`、`"`、`|`、`?`、`*`與控制字元)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案，本輪不取消、其他項照常處理；例外：主鍵值不是非空字串或有限數字(如`''`、`null`、`undefined`、`NaN`)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent；Windows之保留裝置名(如`CON`、`NUL`)與以點或空白結尾者不在此判定內，但wsemi自1.9.128起不建立此類名稱之資料夾，故預設funAdd、funModify對其列為失敗(訊息`failed to create result folder`，既有同名結果資料夾者為`failed to copy result file`，舊結果不變)，預設funRemove仍可刪除既有之結果資料夾
  *
  * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename；檔案被其他程式占用時重試至多3次，同步等待合計約0.3秒)，之後才刪除`fdResult/<id>`內其他項目；寫入失敗時舊結果不變。`fdResult/<id>/<id>.json`已是資料夾或連結者不寫入，該項列為失敗
  *
@@ -523,7 +524,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
             chkFsResult(fsDeleteFolder(fd), 'failed to delete result folder')
         }
 
-        //該路徑沒有任何項目才算刪除完成(原本即沒有項目者同); 檔案、符號連結、目錄連結(含目標已不存在者)判為失敗, 不刪除亦不跟隨連結(判別同funAdd、funModify: 僅fsIsFolder成立者視為結果資料夾); 無法判定者判為失敗, 含fsDeleteFolder因讀不到而回報成功之情形
+        //該路徑沒有任何項目才算刪除完成(原本即沒有項目者同); 檔案、符號連結、目錄連結(含目標已不存在者)判為失敗, 不刪除亦不跟隨連結(判別同funAdd、funModify: 僅fsIsFolder成立者視為結果資料夾); 無法判定者判為失敗(fsDeleteFolder成功之後才讀不到者同)
         chkFsResult(getNoEntryResult(fd), 'failed to delete result folder')
 
     }

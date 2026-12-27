@@ -725,13 +725,13 @@ describe('opt', function() {
 
         //規格: 建不起來或不是資料夾時reject, 訊息不帶路徑, 系統錯誤碼於code
         _.each(KEYS, (k) => {
-            it(`test opt: ${k}之路徑為檔案時reject, 訊息固定且不帶路徑, 該檔不變`, async function() {
+            it(`test opt: ${k}之路徑為檔案時reject, 訊息固定且不帶路徑, code為ENOTDIR, 該檔不變`, async function() {
                 let base = newBase(`mk-file-${k}`)
                 let fds = dirs(base)
                 fs.writeFileSync(fds[k], 'occupied', 'utf8')
                 let err = await expectReject({ useShowLog: false, funDownloadEqs: eqsOf(eqA), ...fds, timeToleranceRemove: 1000 }, `invalid ${k}: can not be created or used as a folder`)
-                assert.strict.deepEqual(Object.keys(err), [])
-                assert.strict.equal(err.code, undefined)
+                assert.strict.deepEqual(Object.keys(err), ['code'])
+                assert.strict.equal(err.code, 'ENOTDIR')
                 assert.strict.equal(fs.readFileSync(fds[k], 'utf8'), 'occupied')
             })
 

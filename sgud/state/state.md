@@ -20,12 +20,14 @@
 ## 3. 預設處理函數之檔案錯誤與結果路徑(R-FSE-01～09)
 
 - R-FSE-01～09 已做;對外行為改變見 README〈Breaking changes〉。名稱、包含關係、實體資料夾與 `{ error }` 轉拋錯之判定用 `wsemi`(本庫不另寫);本庫保留之 `getEntryResult`、`getNoEntryResult`(R-FSE-03、04)與 `getListResult`(R-FSE-09)理由見各條。
-- 建構期資料夾建不起來或不是資料夾即 reject(R-OPT-05,見第 6 節;任務狀態 2 夾亦同,R-FSE-08)。僅 `lstat` 遭拒時工廠函數照常回傳:`fdDwStorage`、`fdResult` 該輪成功,`fdDwAttime`、`fdDwCurrent` 該輪取消(`test/unit-fsError.test.mjs` 釘住)。
-- 缺口(依賴行為,本庫 `src` 擋不到,未修):輪末建構器以 `wsemi` 之 `fsSyncFolder` 把 `fdDwAttime` 同步至 `fdDwCurrent`,其列舉內部複核 `fdDwAttime` 時 `lstat` 遭拒即得空清單,`fdDwCurrent` 被清空而該輪仍回成功(以替身注入重現);結果檔不受影響,但下輪全部判為新增,且本次下載未含之舊項不再被追蹤(回饋已記)。
-- 限制:無法判定之確認只及於判定當下;判定之後(寫入、清除途中)才變成讀不到或被換成連結者,依其後各步之錯誤處理。`funRemove` 於拒讀只打到 `wsemi` 內部判定(只發生一次,或判定為資料夾之後才在 `fsDeleteFolder` 內開始)而其回說明字串時,列 `failed`、結果保留,但無 `code`;自一開始即持續拒讀者帶系統錯誤碼。於以「待刪除」語意刪除之舊版 Windows,`funRemove` 刪後確認可能讀到錯誤而該輪列 `failed`、下輪成功(本機 Windows 11 以持有資料夾與檔案 handle 實測,刪後立即回 `ENOENT`;舊版未測)。
+- 建構期資料夾建不起來或不是資料夾即 reject(R-OPT-05,見第 6 節;任務狀態 2 夾亦同,R-FSE-08)。建構當下 `lstat` 遭拒亦 reject 並帶系統錯誤碼(晚於 1.0.126;暫時性之拒絕亦同,由使用端再建構);建構之後才遭拒者,`fdDwStorage`、`fdResult` 該輪成功,`fdDwAttime`、`fdDwCurrent` 該輪取消(皆由 `test/unit-fsError.test.mjs` 釘住)。
+- 輪末建構器以 `wsemi` 之 `fsSyncFolder` 把 `fdDwAttime` 同步至 `fdDwCurrent`:讀不到即失敗,`fdDwCurrent` 不被清空(現行依賴版實測;`unit-fsError` 之逐次 `lstat` 遭拒掃描案釘住前次紀錄仍在);該輪各項仍列成功,失敗由建構器於收尾階段回報,下輪重新比對。
+- 缺口(未修):`fsTreeFolder` 讀不到而拋錯時,事件訊息為 `operation failed (code …)`,不是 `failed to list fdDwAttime`／`failed to list fdDwCurrent`(R-FSE-09);本輪取消與資料不變之結果相同。
+- Windows 之保留裝置名與尾端點／空白主鍵:新增、變更每輪列 `failed`,刪除舊結果夾仍可(R-FSE-05)。
+- 限制:無法判定之確認只及於判定當下;判定之後(寫入、清除途中)才變成讀不到或被換成連結者,依其後各步之錯誤處理。`funRemove` 於拒讀只打到 `wsemi` 內部判定(只發生一次,或判定為資料夾之後才在 `fsDeleteFolder` 內開始)者,列 `failed`、結果保留並帶系統錯誤碼(晚於 1.0.126)。於以「待刪除」語意刪除之舊版 Windows,`funRemove` 刪後確認可能讀到錯誤而該輪列 `failed`、下輪成功(本機 Windows 11 以持有資料夾與檔案 handle 實測,刪後立即回 `ENOENT`;舊版未測)。
 - 任務紀錄檔 `fpHash.json` 內容非 JSON 物件或無法寫入時,需要它之各項於處理函數執行後列 `failed`(`failed to update task state`),每輪如此直到修復(依賴行為;README〈Breaking changes〉已載,本庫無專案測試)。
 - README 範例以 `.catch` 只印出錯誤後續用回傳值,建構被 reject 時該寫法會再拋 `TypeError`(既有寫法,未改)。
-- 預設 `funAdd`、`funModify` 以 `wsemi` 之 `fsCopyFileSafe` 寫入新結果(占用時重試;晚於 1.0.124,本庫自寫之 `replaceFile` 已移除),失敗時舊結果保留;刪除舊檔失敗時新結果已寫入、部分舊檔可能殘留,下輪重試。`fdResult/<id>/<id>.json` 若為資料夾或連結(本庫不會產生),寫入失敗(錯誤無 `code`)、該項每輪失敗直到移除;若與 `fdDwStorage/<id>.json` 為同一檔(硬連結),不另存新檔。
+- 預設 `funAdd`、`funModify` 以 `wsemi` 之 `fsCopyFileSafe` 寫入新結果(占用時重試;晚於 1.0.124,本庫自寫之 `replaceFile` 已移除),失敗時舊結果保留;刪除舊檔失敗時新結果已寫入、部分舊檔可能殘留,下輪重試。`fdResult/<id>/<id>.json` 若為資料夾或連結(本庫不會產生),寫入失敗(`code` 為 `EISDIR`、`EINVAL`)、該項每輪失敗直到移除;若與 `fdDwStorage/<id>.json` 為同一檔(硬連結),不另存新檔。
 - 選項 `fdResultTemp` 已移除,傳入即忽略(R-FSE-06)。
 - 主鍵值不是非空字串或有限數字(如 `''`、`null`、`undefined`、`NaN`)者,於比對階段取消該輪,不列入 `failed`(R-FSE-05;依賴之行為,JSDoc 與 README 已載)。
 
@@ -38,7 +40,8 @@
 ## 5. 依賴與測試
 
 - 依賴:`w-dwdata-builder` ^1.1.73、`wsemi` ^1.9.125;`w-package-tools` ^1.1.42(devDependencies)。
-- 測試:`npm test`(10 檔 578 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔冒號與禁用字元、磁碟代號相對路徑、掛載點型目錄連結、junction 之資料夾關係〕於其他平台略過,平台判定另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(平行約 25 秒);本套件無 e2e。呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(規則帳本 R-TEST-01)。
+- 測試期望依 `wsemi` 1.9.128 之行為寫定(錯誤帶 `code`、讀不到即失敗);以較舊之 `wsemi` 執行時 `unit-fsError`、`unit-opt` 之相應案為紅。
+- 測試:`npm test`(10 檔 583 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔冒號與禁用字元、磁碟代號相對路徑、掛載點型目錄連結、junction 之資料夾關係〕於其他平台略過,平台判定另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(平行約 25 秒);本套件無 e2e。呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(規則帳本 R-TEST-01)。
 - 測試期望已隨 `w-data-scheduler` 新版更新:晚於 1.0.104 之版本其 `error` 事件帶原錯誤之 `code`,期望值依造成該失敗之系統錯誤碼寫明(無代碼者不得有此欄);以 1.0.104 執行時 `unit-fsError` 12 案為紅。
 - 回饋與提案見 `sgud/feedback/feedback.md`。
 

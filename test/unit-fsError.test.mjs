@@ -283,11 +283,11 @@ describe('fsError', function() {
         //第1輪: idB之完整數據未寫入fdDwStorage
         let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [a, b], [idA]) })
         assert.strict.deepEqual(r1.res, resOf({ add: [idA], failed: failedOf('add', idB) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('add', idB, 'failed to copy result file'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('add', idB, 'failed to copy result file', 'ENOENT'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
         assert.strict.deepEqual(r1.result, getRes(a))
-        //錯誤物件為固定訊息, 原錯誤無代碼故不帶code, 不帶其他屬性
-        assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: undefined, cause: undefined, keys: [] }])
+        //錯誤物件為固定訊息, 另帶wsemi所給之代碼, 不帶其他屬性
+        assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: 'ENOENT', cause: undefined, keys: ['code'] }])
 
         //第2輪: 來源齊備
         let r2 = await run(fds, { funDownload: funDownloadOf(fds, [a, b], [idA, idB]) })
@@ -308,7 +308,7 @@ describe('fsError', function() {
         let b2 = getEq(idB, '20.2')
         let r1 = await run(fds, { funDownload: funDownloadOf(fds, [a2, b2], [idB]) })
         assert.strict.deepEqual(r1.res, resOf({ modify: [idB], failed: failedOf('modify', idA) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to copy result file'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('modify', idA, 'failed to copy result file', 'ENOENT'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b2) })
         //idA之舊結果保留(寫入新結果失敗時不動舊結果)
         assert.strict.deepEqual(r1.result, getRes(a, b2))
@@ -328,7 +328,7 @@ describe('fsError', function() {
 
         let r1 = await run(fds, { funDownloadEqs: eqsOf(a, b) })
         assert.strict.deepEqual(r1.res, resOf({ add: [idA], failed: failedOf('add', idB) }))
-        assert.strict.deepEqual(r1.evs, evsItemFail('add', idB, 'failed to create result folder'))
+        assert.strict.deepEqual(r1.evs, evsItemFail('add', idB, 'failed to create result folder', 'ENOTDIR'))
         assert.strict.deepEqual(r1.current, { [idA]: getRec(a) })
 
         fs.rmSync(`${fds.fdResult}/${idB}`)
@@ -713,7 +713,7 @@ describe('fsError', function() {
         let d = deny(fp, { stat: true, skip: 1 })
 
         let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
-        assert.ok(d.hit() >= 1 && d.statHit() >= 1, '兩替身須實際被呼叫')
+        assert.ok(d.hit() >= 1, '替身須實際被呼叫') //lstat遭拒後不再取stat(wsemi之fsDeleteFolder只取一次狀態), 故不斷言stat之替身
         d.restore()
         assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('remove', idA) }))
         assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to delete result folder', code: 'EACCES', cause: undefined, keys: ['code'] }])
@@ -861,26 +861,49 @@ describe('fsError', function() {
         let b = getEq(idB, '10.2')
         await run(fds, { funDownloadEqs: eqsOf(a, b) })
         let m = arm(fds[k])
+        //err, 第2輪之工廠函數拒絕之原因(未拒絕為null)
+        let err = null
         let r = await runCapture(fds, { funDownloadEqs: eqsOf(getEq(idB, '20.2')) })
+            .catch((e) => {
+                err = e
+                return null
+            })
         m.restore()
-        return { fds, a, m, r }
+        return { fds, a, b, m, r, err }
+    }
+
+    //chkCtorReject, 工廠函數因工作資料夾k讀不到而拒絕: 固定訊息帶code, 不帶路徑與原訊息, fdDwCurrent與結果維持前次內容
+    let chkCtorReject = ({ fds, a, b, err }, k, tag) => {
+        assert.strict.deepEqual(pickErr(err), { msg: `invalid ${k}: can not be created or used as a folder`, code: 'EACCES', cause: undefined, keys: ['code'] }, tag)
+        chkErrNoLeak(err)
+        assert.strict.deepEqual(readCurrent(fds.fdDwCurrent), { [idA]: getRec(a), [idB]: getRec(b) }, tag)
+        assert.strict.deepEqual(readFiles(fds.fdResult), getRes(a, b), tag)
     }
 
     _.each(['fdDwAttime', 'fdDwCurrent'], (k) => {
-        it(`test fsError: 預設funDownload與funGetCurrent執行中${k}之任一次lstat遭拒時, 本次下載未含之舊項不被判為刪除且其結果保留`, async () => {
+        it(`test fsError: ${k}之任一次lstat遭拒時, 建構當下者工廠函數拒絕, 其後者本次下載未含之舊項不被判為刪除, 其結果與前次紀錄保留`, async () => {
             let n = (await runAged(`aged_${k}`, k, (fd) => deny(fd, { times: 0 }))).m.calls()
             assert.ok(n >= 1, '本輪須對該資料夾做lstat')
 
             for (let stat of [false, true]) {
                 for (let times of [1, Infinity]) {
+                    let rejects = []
                     for (let skip = 0; skip < n; skip++) {
                         let tag = `stat=${stat} times=${times} skip=${skip}`
-                        let { a, m, r } = await runAged(`aged_${k}`, k, (fd) => deny(fd, { stat, times, skip }))
+                        let o = await runAged(`aged_${k}`, k, (fd) => deny(fd, { stat, times, skip }))
+                        let { a, m, r, err } = o
                         assert.ok(m.hit() >= 1, `替身須實際被呼叫 ${tag}`)
+                        if (err !== null) {
+                            chkCtorReject(o, k, tag)
+                            rejects.push(skip)
+                            continue
+                        }
                         assert.strict.deepEqual(r.res.success.remove, [], tag)
                         assert.strict.deepEqual(r.res.failed, [], tag)
                         assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a), tag)
+                        assert.strict.deepEqual(r.current[idA], getRec(a), tag)
                     }
+                    assert.strict.deepEqual(rejects, [0], '建構當下只取一次狀態, 其後之讀不到不使工廠函數拒絕')
                 }
             }
         })
@@ -942,14 +965,35 @@ describe('fsError', function() {
         { k: 'fdDwCurrent', msg: 'failed to copy fdDwCurrent to fdDwAttime' },
         { k: 'fdResult', msg: '' },
     ], (c) => {
-        it(`test fsError: ${c.k}之lstat遭拒(stat可取得)時工廠函數不reject且舊項之結果保留, ${c.msg ? '下載階段取消本輪' : '照常處理'}`, async () => {
-            let { a, m, r } = await runAged(`ctor_${c.k}`, c.k, (fd) => deny(fd))
-            //建構以stat(跟進連結)判定資料夾; fdDwStorage、fdResult本身於本輪亦不做lstat, 故只對另2者斷言替身被呼叫
+        //讀不到狀態不當成可用(wsemi 1.9.128起之fsCreateFolder): 建構當下讀不到者拒絕, 使用端可再建構
+        it(`test fsError: 建構當下${c.k}之lstat遭拒(stat可取得)時工廠函數以固定訊息拒絕並帶code, 前次紀錄與結果不變, 排除後可建構並處理`, async () => {
+            let o = await runAged(`ctor_${c.k}`, c.k, (fd) => deny(fd))
+            assert.ok(o.m.hit() >= 1, '替身須實際被呼叫')
+            chkCtorReject(o, c.k)
+
+            let r2 = await run(o.fds, { funDownloadEqs: eqsOf(getEq(idB, '20.2')) })
+            assert.strict.deepEqual(r2.res, resOf({ modify: [idB] }))
+        })
+
+        it(`test fsError: 建構之後${c.k}之lstat才遭拒(stat可取得)時舊項之結果保留, ${c.msg ? '下載階段取消本輪' : '照常處理'}`, async () => {
+            let fds = initFolders(`late_${c.k}`)
+            let a = getEq(idA, '10.1')
+            let b = getEq(idB, '10.2')
+            await run(fds, { funDownloadEqs: eqsOf(a, b) })
+            let m = null
+            let r = await runCapture(fds, {
+                funDownloadEqs: async() => {
+                    m = deny(fds[c.k])
+                    return [getEq(idB, '20.2')]
+                },
+            })
+            //fdDwStorage、fdResult本身於本輪不做lstat, 故只對另2者斷言替身被呼叫
             if (c.msg) {
                 assert.ok(m.hit() >= 1, '替身須實際被呼叫')
             }
+            m.restore()
             assert.strict.deepEqual(r.res, c.msg ? resOf({ msgCancel: 'error at proc-callfun-download' }) : resOf({ modify: [idB] }))
-            assert.strict.deepEqual(r.errs.map(pickErr), c.msg ? [{ msg: c.msg, code: undefined, cause: undefined, keys: [] }] : [])
+            assert.strict.deepEqual(r.errs.map(pickErr), c.msg ? [{ msg: c.msg, code: 'EACCES', cause: undefined, keys: ['code'] }] : [])
             assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a))
         })
     })
@@ -1520,10 +1564,42 @@ describe('fsError', function() {
         assert.strict.deepEqual(r3.result, { ...getRes(eqs2[0]), ...keep })
     })
 
+    //R-FSE-05: 主鍵值為Windows保留名, 或以點、空白結尾者, 不由名稱判定拒收; 其結果資料夾由wsemi 1.9.128起之建立類函數拒絕(無code)
+    it('test fsError: Windows上主鍵值為保留名或以點、空白結尾時, 預設funAdd與funModify使該項列failed而既有結果不變, 預設funRemove仍可刪除舊有之結果資料夾, 他項照常', async function() {
+        if (process.platform !== 'win32') {
+            this.skip() //其他平台為一般名稱
+        }
+        let ids = ['CON', 'x.', 'y ']
+        let good = getEq(idB, '10.2')
+        let fds = initFolders('oddName')
+        let fpOf = (id) => `${fds.fdResult}/${id}/${id}.json`
+        let errsOf = (msg) => ids.map(() => ({ msg, code: undefined, cause: undefined, keys: [] }))
+
+        let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(...ids.map((id) => getEq(id, '10.1')), good) })
+        assert.strict.deepEqual([r1.res.msgCancel, r1.res.success.add, r1.res.failed.map((v) => v.id).sort()], ['', [idB], ids])
+        assert.strict.deepEqual(r1.errs.map(pickErr), errsOf('failed to create result folder'))
+        assert.strict.deepEqual(readdirOri(fds.fdResult), [idB])
+
+        //舊版所產生之結果
+        _.each(ids, (id, k) => {
+            fs.mkdirSync(`${fds.fdResult}/${id}`)
+            fs.writeFileSync(fpOf(id), `old ${k}`, 'utf8')
+            writeCurrent(fds, `odd${k}`, { id, hash: `old${k}` })
+        })
+        let r2 = await runCapture(fds, { funDownloadEqs: eqsOf(...ids.map((id) => getEq(id, '20.1')), good) })
+        assert.strict.deepEqual([r2.res.msgCancel, r2.res.success, r2.res.failed.map((v) => [v.mode, v.id]).sort()], ['', { add: [], modify: [], remove: [] }, ids.map((id) => ['modify', id])])
+        assert.strict.deepEqual(r2.errs.map(pickErr), errsOf('failed to copy result file'))
+        assert.strict.deepEqual(ids.map((id) => fs.readFileSync(fpOf(id), 'utf8')), ids.map((id, k) => `old ${k}`))
+
+        let r3 = await runCapture(fds, { funDownload: funDownloadListed(fds, [getRec(good)], [good]) })
+        assert.strict.deepEqual([r3.res.success.remove.slice().sort(), r3.res.failed], [ids, []])
+        assert.strict.deepEqual(readdirOri(fds.fdResult), [idB])
+    })
+
     _.each([
-        ['fdResult', 'invalid id for result folder'],
-        ['fdDwStorage', 'failed to copy result file'],
-    ], ([key, msg]) => {
+        ['fdResult', 'invalid id for result folder', undefined],
+        ['fdDwStorage', 'failed to copy result file', 'ENOENT'],
+    ], ([key, msg, code]) => {
         it(`test fsError: Windows上${key}為磁碟代號之相對路徑而<資料夾>/<id>不嚴格位於其內時, 預設處理函數不對該路徑寫入, 該項列failed`, async function() {
             if (process.platform !== 'win32') {
                 this.skip() //磁碟代號之相對路徑只在Windows
@@ -1546,7 +1622,7 @@ describe('fsError', function() {
 
                 let r = await run(fds, { [key]: drive, funDownloadEqs: eqsOf({ id, depth: '10.1' }) })
                 assert.strict.deepEqual(r.res, resOf({ failed: failedOf('add', id) }))
-                assert.strict.deepEqual(r.evs, evsItemFail('add', id, msg))
+                assert.strict.deepEqual(r.evs, evsItemFail('add', id, msg, code))
                 assert.strict.deepEqual([mk.hit(), wr.hit()], [0, 0])
                 assert.strict.deepEqual(fpsRoot.map((fp) => fs.existsSync(fp)), [false, false])
             }
@@ -1634,7 +1710,7 @@ describe('fsError', function() {
             try {
                 let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a2) })
                 assert.strict.deepEqual(r1.res, resOf({ failed: failedOf(mode, idA) }))
-                assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to create result folder', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to create result folder', code: 'ENOTDIR', cause: undefined, keys: ['code'] }])
                 assert.strict.deepEqual(fs.lstatSync(fp).isDirectory(), true)
                 assert.strict.deepEqual(snapTree(fdOut, []), outside)
 
@@ -1699,7 +1775,7 @@ describe('fsError', function() {
             try {
                 let r = await run(fds, { funDownloadEqs: eqsOf(getEq(idA, '20.1'), getEq(idB, '10.2')) })
                 assert.strict.deepEqual(r.res, resOf({ msgCancel: 'error at proc-callfun-download' }))
-                assert.strict.deepEqual(r.evs, evsCancelDownload(msg))
+                assert.strict.deepEqual(r.evs, evsCancelDownload(msg, 'ENOTDIR'))
                 assert.strict.deepEqual(snapTree(fdReal, []), real)
                 assert.strict.deepEqual(r.result, result)
             }
@@ -1731,7 +1807,7 @@ describe('fsError', function() {
             assert.ok(pm instanceof Promise)
             let err = await pm.then(() => null, (e) => e)
             assert.ok(err instanceof Error, '須reject')
-            assert.strict.deepEqual(pickErr(err), { msg: `invalid ${key}: can not be created or used as a folder`, code: undefined, cause: undefined, keys: [] })
+            assert.strict.deepEqual(pickErr(err), { msg: `invalid ${key}: can not be created or used as a folder`, code: 'ENOTDIR', cause: undefined, keys: ['code'] })
 
             //沒有事件流程: 觀察窗內不呼叫funDownload、不紀錄; fdDwCurrent與其他資料夾逐項不變
             await new Promise((resolve) => setTimeout(resolve, 100))
@@ -1924,12 +2000,12 @@ describe('fsError', function() {
         assert.strict.deepEqual(snapTree(fd, []), { [`${idA}.json`]: JSON.stringify(a) })
     })
 
-    //R-FSE-03: <id>.json之位置已是資料夾或連結者不寫入而失敗, 以wsemi之固定說明字串回報故錯誤無code
+    //R-FSE-03: <id>.json之位置已是資料夾或連結者不寫入而失敗, 錯誤之code由wsemi之fsCopyFileSafe給(資料夾為EISDIR, 連結為EINVAL)
     _.each([
-        { name: '資料夾', tag: 'folder', make: (fp) => fs.mkdirSync(fp) },
-        { name: '目錄連結', tag: 'junction', make: (fp, fdOut) => fs.symlinkSync(path.resolve(fdOut), fp, 'junction') },
+        { name: '資料夾', tag: 'folder', code: 'EISDIR', make: (fp) => fs.mkdirSync(fp) },
+        { name: '目錄連結', tag: 'junction', code: 'EINVAL', make: (fp, fdOut) => fs.symlinkSync(path.resolve(fdOut), fp, 'junction') },
     ], (c) => {
-        it(`test fsError: 結果檔之位置為${c.name}時, 預設funAdd不取代它, 該項每輪列failed且錯誤無code, 移除後下輪成功`, async () => {
+        it(`test fsError: 結果檔之位置為${c.name}時, 預設funAdd不取代它, 該項每輪列failed且錯誤之code為${c.code}, 移除後下輪成功`, async () => {
             let fds = initFolders(`writeTar-${c.tag}`)
             let fdOut = mkOutside(`writeTar-${c.tag}`)
             let outside = snapTree(fdOut, [])
@@ -1943,7 +2019,7 @@ describe('fsError', function() {
             for (let k = 0; k < 2; k++) {
                 let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(a) })
                 assert.strict.deepEqual(r1.res, resOf({ failed: failedOf('add', idA) }))
-                assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg: 'failed to copy result file', code: c.code, cause: undefined, keys: ['code'] }])
                 assert.strict.deepEqual(readdirOri(fd), [`${idA}.json`])
                 assert.strict.deepEqual([lstatOri(fp).isFile(), lstatOri(fp).isSymbolicLink()], [false, isLink])
                 assert.strict.deepEqual(snapTree(fdOut, []), outside)
