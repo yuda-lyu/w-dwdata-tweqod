@@ -8,17 +8,15 @@ import assert from 'assert'
 import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
 
 
-//規格(wsemi列舉函數之第2參數為opt, 未給opt.levelLimit即窮舉全部層級):
-//本套件2處列舉皆僅限第1層(opt.levelLimit為1), 其子資料夾內之檔案不列入:
-//1. 預設funGetCurrent(src/WDwdataTweqod.mjs之funGetCurrentDef)列舉fdDwCurrent
-//2. 預設funDownload(funDownloadDef)內之treeFilesAndGetHashs列舉fdDwAttime(其為fdDwCurrent之複本)
+//規格(sgud/rule/rulebook.md之R-WS-01、R-FSE-10; wsemi列舉函數之第2參數為opt, 未給opt.levelLimit即窮舉全部層級):
+//數據檔之列舉集中於src/WDwdataTweqod.mjs之readDataItems, 僅限第1層(opt.levelLimit為1), 只讀取名稱為<id>.json之一般檔案, 子資料夾與其內之檔案皆不讀取; 呼叫端2處:
+//1. 預設funGetCurrent(funGetCurrentDef)讀取fdDwCurrent
+//2. 預設funDownload(funDownloadDef)讀取fdDwAttime(其為fdDwCurrent之複本)
 //
-//這2處之消費端皆逐項以fs.readFileSync讀取並JSON.parse, 未濾除資料夾項目; 資料夾項目於真實檔案系統無法被讀取(EISDIR),
-//故第1層有子資料夾時, 不論列舉層數為何皆於讀取該資料夾項目時失敗, 黑箱(只看結果)無法分辨列舉層數;
-//本測試以fs.readFileSync之替身觀察列舉所交出之項目: 替身僅攔截fdDwCurrent與fdDwAttime之下之路徑並記錄, 對資料夾回傳固定JSON使讀取不中斷, 其餘一律委託原函數
+//子資料夾內之檔案ghost.json其內容為有效之前次數據(主鍵值與檔名相符), 若列舉到第2層即成為一項; 另以fs.readFileSync之替身(只記錄, 一律委託原函數)觀察實際讀取之檔案
 describe('levelLimit', function() {
 
-    it('WDwdataTweqod: 預設funGetCurrent與funDownload皆只列第1層之項目, 其子資料夾內之檔案不被列入(fsTreeFolder之opt.levelLimit為1)', async () => {
+    it('WDwdataTweqod: 預設funGetCurrent與funDownload皆只讀第1層之數據檔, 子資料夾與其內之檔案不被讀取亦不成為一項', async () => {
 
         let tag = '_levelLimit'
 
@@ -96,9 +94,6 @@ describe('levelLimit', function() {
                     let rel = path.relative(kpFd[key], pAbs)
                     if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) {
                         reads[key].push(rel.replace(/\\/g, '/'))
-                        if (fs.statSync(p).isDirectory()) {
-                            return JSON.stringify({ id: 'stub-folder', hash: 'stub' }) //資料夾項目於真實檔案系統不可讀, 回傳固定JSON使讀取不中斷
-                        }
                     }
                 }
             }
@@ -106,6 +101,7 @@ describe('levelLimit', function() {
         })
 
         let msChange = []
+        let res = null
         try {
             let pm = w.genPm()
             let ev = await WDwdataTweqod(token, {
@@ -125,7 +121,8 @@ describe('levelLimit', function() {
             ev.on('change', (msg) => {
                 msChange.push({ ...msg })
             })
-            ev.on('end', () => {
+            ev.on('end', (r) => {
+                res = r
                 pm.resolve()
             })
             await pm
@@ -141,18 +138,22 @@ describe('levelLimit', function() {
             w.fsDeleteFolder(fdTaskCpSrc)
         }
 
-        //numGetCurrent, funGetCurrent交出之項目數
-        let numGetCurrent = _.get(_.find(msChange, (v) => v.event === 'proc-callfun-getCurrent' && v.msg === 'done'), 'num')
+        //numOf, 下載與前次兩清單之項目數
+        let numOf = (event) => _.get(_.find(msChange, (v) => v.event === event && v.msg === 'done'), 'num')
 
-        //spec: 只列第1層(檔案114115.json與資料夾stray), 第2層之stray/ghost.json不得被列入
+        //spec: 只讀第1層之數據檔114115.json, 第2層之stray/ghost.json不得成為一項
         assert.strict.deepEqual({
             current: _.uniq(reads.current).sort(),
             attime: _.uniq(reads.attime).sort(),
-            numGetCurrent,
+            numDownload: numOf('proc-callfun-download'),
+            numGetCurrent: numOf('proc-callfun-getCurrent'),
+            res,
         }, {
-            current: ['114115.json', 'stray'],
-            attime: ['114115.json', 'stray'],
-            numGetCurrent: 2,
+            current: ['114115.json'],
+            attime: ['114115.json'],
+            numDownload: 1,
+            numGetCurrent: 1,
+            res: { success: { add: [], modify: ['114115'], remove: [] }, failed: [], msgCancel: '', compare: { numRemove: 0, numAdd: 0, numModify: 1, numSame: 0 } },
         })
     })
 

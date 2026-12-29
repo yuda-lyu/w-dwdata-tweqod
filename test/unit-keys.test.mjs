@@ -119,7 +119,7 @@ describe('keys', function() {
         let eqs = _.map(['c', 'b', 'a'], (id) => ({ id })) //由新至舊
         delete eqs[1]
         let res = await runRound({ ...fds, funDownloadEqs: async() => eqs })
-        assert.strict.deepEqual(res, { success: { add: ['a', 'c'], modify: [], remove: [] }, failed: [], msgCancel: '' })
+        assert.strict.deepEqual(res, { success: { add: ['a', 'c'], modify: [], remove: [] }, failed: [], msgCancel: '', compare: { numRemove: 0, numAdd: 2, numModify: 0, numSame: 0 } })
         assert.strict.deepEqual(_.sortBy(fs.readdirSync(fds.fdDwCurrent)), ['a.json', 'c.json'])
         assert.strict.deepEqual([eqs.length, Object.keys(eqs), eqs[0].id, eqs[2].id], [3, ['0', '2'], 'c', 'a'])
     })

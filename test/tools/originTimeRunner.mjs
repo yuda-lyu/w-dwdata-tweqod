@@ -32,14 +32,9 @@ let readStdin = async() => {
     return JSON.parse(s)
 }
 
-//bodyOf, 依紀錄格式放入新版(records.Earthquake)或舊版(records.earthquake)之位置
+//bodyOf, 紀錄放入回應之清單欄位
 let bodyOf = (recs) => {
-    return {
-        records: {
-            earthquake: recs.filter((rec) => rec.earthquakeInfo),
-            Earthquake: recs.filter((rec) => !rec.earthquakeInfo),
-        },
-    }
+    return { records: { Earthquake: recs } }
 }
 
 let runDownload = async(input) => {

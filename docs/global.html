@@ -141,20 +141,24 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>基於檔案之下載台灣氣象署OpenData地震數據與任務建構器</p>
-<p>執行階段最新hash數據放置於fdDwAttime，結束前只把本輪處理成功之項更新至fdDwCurrent(全部成功時為完全同步；處理失敗或未處理之項維持前次內容、下輪重試；本輪取消時不更新)，見w-dwdata-builder</p>
+<p>執行階段最新hash數據放置於fdDwAttime，結束前只把本輪處理成功之項更新至fdDwCurrent(全部成功時為完全同步；處理失敗或未處理之項維持前次內容、下輪重試；沒有差異或本輪取消時不更新)，見w-dwdata-builder</p>
+<p>預設之funGetCurrent與funDownload只取fdDwCurrent第1層之<code>&lt;id&gt;.json</code>檔案，其他檔案與子資料夾略過；內容不是JSON、不是一般物件或主鍵值與檔名不符者視為沒有該項(本輪下載有該項時以新增重新處理)，以srLog.warn記一筆；兩者皆於完全同步時自fdDwCurrent清除。讀取本身失敗(檔案被占用、沒有權限)或fdDwCurrent內有連結者，取消本輪</p>
 <p>執行階段最新數據放置於fdResult。舊版之選項fdResultTemp(暫存資料夾)已移除，傳入即忽略：不建立、不清空，所指之檔案或連結不影響執行</p>
-<p>預設之funDownload、funRemove、funAdd、funModify，其檔案操作失敗時拋出固定訊息之錯誤(不帶路徑與原錯誤訊息，原錯誤帶系統錯誤碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload失敗者取消本輪</p>
-<p>預設處理函數要求主鍵值id字串化後為單一名稱(非空、非<code>.</code>與<code>..</code>、不含<code>/</code>、反斜線與NUL；Windows另不得含冒號、<code>&lt;</code>、<code>&gt;</code>、<code>&quot;</code>、<code>|</code>、<code>?</code>、<code>*</code>與控制字元)：預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息<code>invalid id for result folder</code>)且不動任何檔案，本輪不取消、其他項照常處理；例外：主鍵值不是非空字串或有限數字(如<code>''</code>、<code>null</code>、<code>undefined</code>、<code>NaN</code>)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent；Windows之保留裝置名(如<code>CON</code>、<code>NUL</code>)與以點或空白結尾者不在此判定內，但wsemi自1.9.128起不建立此類名稱之資料夾，故預設funAdd、funModify對其列為失敗(訊息<code>failed to create result folder</code>，既有同名結果資料夾者為<code>failed to copy result file</code>，舊結果不變)，預設funRemove仍可刪除既有之結果資料夾</p>
+<p>預設之funDownload、funGetCurrent、funRemove、funAdd、funModify，其下載與檔案操作失敗時拋出固定訊息之錯誤(不帶網址、路徑與原錯誤訊息，有代碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload、funGetCurrent失敗者取消本輪</p>
+<p>預設funDownload先下載成功才清空fdDwAttime，下載失敗時各資料夾不變；寫入fdDwStorage與fdDwAttime皆以暫存檔加rename，寫到一半失敗時既有之檔不變(檔案被其他程式占用時重試至多3次)</p>
+<p>主鍵值id為有限數字者一律轉為字串後才比對與交給各處理函數，事件與結果之id亦為字串，fdDwStorage與fdResult內之數據維持原值；同一輪下載之主鍵值字串化後相同者，以清單中較前者(較新)為準，並以srLog.warn記一筆</p>
+<p>預設處理函數要求<code>&lt;id&gt;</code>與<code>&lt;id&gt;.json</code>皆能作為Windows之檔名，各作業系統一致：非空、非<code>.</code>與<code>..</code>、不含<code>/</code>、反斜線、冒號、<code>&lt;</code>、<code>&gt;</code>、<code>&quot;</code>、<code>|</code>、<code>?</code>、<code>*</code>與控制字元，不為保留裝置名(如<code>CON</code>、<code>NUL</code>，含<code>CON.1</code>之類帶副檔名者)，不以點或空白結尾，且<code>&lt;id&gt;.json</code>至多255個字元；同一輪下載清單內與另一較先處理之項僅大小寫不同者亦視為不符，較先者照常。預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息<code>invalid id for result folder</code>)且不動任何檔案，本輪不取消、其他項照常處理；自訂之funRemove、funAdd、funModify仍會收到各該項。例外：主鍵值不是非空字串或有限數字(如<code>''</code>、<code>null</code>、<code>undefined</code>、<code>NaN</code>)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent</p>
 <p>預設funAdd與funModify先將新結果寫入成功(暫存檔加rename；檔案被其他程式占用時重試至多3次，同步等待合計約0.3秒)，之後才刪除<code>fdResult/&lt;id&gt;</code>內其他項目；寫入失敗時舊結果不變。<code>fdResult/&lt;id&gt;/&lt;id&gt;.json</code>已是資料夾或連結者不寫入，該項列為失敗</p>
-<p>選項只讀opt之自有屬性(每鍵讀一次)；opt未給或為null視為全部未給，給了而非一般物件(陣列、函數、類別實例等)即reject(訊息<code>invalid opt: must be a readable object</code>)。fdTagRemove等七個資料夾、六個funXxx函數與timeToleranceRemove給了而無效即reject(訊息<code>invalid opt.&lt;鍵名&gt;: must be &lt;種類描述&gt;</code>)，未給(undefined與null)取預設；keepAllData與useShowLog無效時取預設</p>
+<p>選項只讀opt之自有屬性(每鍵讀一次)；opt未給或為null視為全部未給，給了而非一般物件(陣列、函數、類別實例等)即reject(訊息<code>invalid opt: must be a readable object</code>)。fdTagRemove等七個資料夾、六個funXxx函數與timeToleranceRemove給了而無效即reject(訊息<code>invalid opt.&lt;鍵名&gt;: must be &lt;種類描述&gt;</code>；資料夾路徑含NUL或含純空白之一段者為<code>invalid opt.&lt;鍵名&gt;: must not contain …</code>)，未給(undefined與null)取預設；keepAllData與useShowLog無效時取預設</p>
 <p>七個資料夾(fdTagRemove、fdDwStorage、fdDwAttime、fdDwCurrent、fdResult、fdTaskCpActualSrc、fdTaskCpSrc)任兩個不得相同或互相包含(依實際位置判定，跟進符號連結與junction，尚不存在者依最長之既存上層推算)，否則reject(訊息<code>invalid working folders: they must not be the same or contain one another</code>)；任一路徑之實際位置無從判定(如權限不足、懸空連結、指向檔案之junction)亦reject(訊息<code>invalid working folders: they must be paths whose real location can be read</code>)</p>
+<p>fdDwAttime與fdDwCurrent本身不得為符號連結或junction，否則reject(訊息<code>invalid &lt;鍵名&gt;: must not be a symbolic link or junction</code>)；其他五個資料夾與各資料夾之上層可為連結</p>
 <p>上述檢測全部通過後才建立資料夾(fdTagRemove僅timeToleranceRemove大於0時建立)，故檢測不過時不會留下任何新建之資料夾；資料夾建不起來或路徑不是資料夾(指向資料夾之連結視為資料夾)即reject(訊息<code>invalid &lt;鍵名&gt;: can not be created or used as a folder</code>，系統錯誤碼設於code，不帶路徑)，此時已建立之前面各資料夾仍保留</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDwdataTweqod.mjs.html">WDwdataTweqod.mjs</a>, <a href="WDwdataTweqod.mjs.html#line254">line 254</a>
+        <a href="WDwdataTweqod.mjs.html">WDwdataTweqod.mjs</a>, <a href="WDwdataTweqod.mjs.html#line339">line 339</a>
     </li></ul></dd>
     
 
@@ -264,7 +268,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入氣象署OpenData之API用token字串，funDownload與funDownloadEqs皆未給時用於連線下載，須為非空白字串，否則reject；有給任一者不使用亦不檢核；下載之fetch逾時60秒(含回應本文之讀取)視同下載失敗而取消本輪</p></td>
+            <td class="description last"><p>輸入氣象署OpenData之API用token字串，funDownload與funDownloadEqs皆未給時用於連線下載，須為非空白字串，否則reject；有給任一者不使用亦不檢核；前後空白與檔首標記會去除，並經編碼後放入網址；下載失敗(逾時60秒〔含回應本文之讀取〕、連線失敗、HTTP狀態碼非2xx、回應不是JSON或沒有地震清單)時取消本輪，錯誤為固定訊息，不含token與網址</p></td>
         </tr>
 
     
@@ -687,7 +691,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入事件紀錄物件，需提供函數info、warn與error，各接收一紀錄物件，供偵測數據變更時紀錄各階段事件，未提供時不進行紀錄，warn用於逐項處理有失敗之彙總(fail-items-stage-main)與更新fdDwCurrent時未套用之項(move-data-to-current)，預設null</p></td>
+            <td class="description last"><p>輸入事件紀錄物件，需提供函數info、warn與error，各接收一紀錄物件，供偵測數據變更時紀錄各階段事件，未提供時不進行紀錄，warn用於逐項處理有失敗之彙總(fail-items-stage-main)、更新fdDwCurrent時未套用之項(move-data-to-current)、fdDwCurrent內之無效數據檔(read-data-from-current)與同一輪下載之主鍵值相同(merge-same-id)，預設null</p></td>
         </tr>
 
     
@@ -727,7 +731,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入是否於偵測過程將錯誤與取消訊息輸出至console布林值，預設true</p></td>
+            <td class="description last"><p>輸入是否於偵測過程將錯誤與取消訊息輸出至console布林值，false時不輸出任何內容至console，預設true</p></td>
         </tr>
 
     
@@ -807,7 +811,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入當前下載數據hash之函數，回傳資料陣列，預設null</p></td>
+            <td class="description last"><p>輸入當前下載數據hash之函數，回傳資料陣列，各項之有限數字主鍵值會轉為字串(不改動傳入之物件)，預設null</p></td>
         </tr>
 
     
@@ -847,7 +851,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入已下載數據hash之函數，回傳資料陣列，預設null</p></td>
+            <td class="description last"><p>輸入已下載數據hash之函數，回傳資料陣列，各項之有限數字主鍵值會轉為字串(不改動傳入之物件)，預設null</p></td>
         </tr>
 
     
@@ -1040,7 +1044,7 @@
 
         
 <div class="param-desc">
-    <p>回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel }(格式見w-dwdata-builder)</p>
+    <p>回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel, compare }：success為{ add, modify, remove }各為成功之主鍵值陣列，failed為失敗之項，msgCancel為取消原因(未取消為空字串)，compare為比對所得之筆數{ numRemove, numAdd, numModify, numSame }(未完成比對者為null)，格式見w-dwdata-builder</p>
 </div>
 
 
@@ -1082,7 +1086,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:56:24 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 23:21:39 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

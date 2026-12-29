@@ -8,7 +8,7 @@ import { fileURLToPath } from 'url'
 //規則帳本R-TIME-01~03:
 //R-TIME-01: originTime為臺灣時間(UTC+8)之牆鐘時刻, time為'YYYY-MM-DDTHH:mm:ss+08:00', timeTag為'YYYYMMDDHHmmss', timeRec為來源原字串; 結果不依主機時區
 //R-TIME-02: originTime非可解讀之臺灣牆鐘時刻者拋固定訊息之錯誤, 不產出'Invalid Date'或進位後之他日
-//R-TIME-03: 缺originTime之訊息不變
+//R-TIME-03: 缺originTime或非字串之訊息固定, 不回顯值
 
 
 let fpRunner = fileURLToPath(new URL('./tools/originTimeRunner.mjs', import.meta.url))
@@ -40,20 +40,6 @@ let recNew = (no, originTime) => {
             EarthquakeMagnitude: {
                 MagnitudeType: '芮氏規模',
                 MagnitudeValue: 5.1,
-            },
-        },
-    }
-}
-
-//recOld, 舊格式(earthquakeInfo.originTime)
-let recOld = (no, originTime) => {
-    return {
-        EarthquakeNo: no,
-        earthquakeInfo: {
-            originTime,
-            magnitude: {
-                magnitudeType: '芮氏規模',
-                magnitudeValue: 4.2,
             },
         },
     }
@@ -92,7 +78,7 @@ let invalids = [
     'abc',
 ]
 
-//missings, 缺originTime或非字串: 訊息維持原樣
+//missings, 缺originTime或非字串
 let missings = [
     '',
     undefined,
@@ -102,7 +88,7 @@ let missings = [
 
 let msgFormat = `無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'`
 
-//doubles, originTime不可解讀且規模欄位亦缺或非數值之紀錄: 錯誤訊息仍為規模欄位者(改寫前即如此)
+//doubles, originTime不可解讀且規模欄位亦缺或非數值之紀錄: 錯誤訊息為規模欄位者
 let doubles = () => {
     let a = recNew(114501, 'abc')
     delete a.EarthquakeInfo.EarthquakeMagnitude.MagnitudeType
@@ -144,7 +130,6 @@ describe('originTime', function() {
         fs.mkdirSync(fdTmp, { recursive: true })
         let records = [
             ...valids.map((v, i) => recNew(114101 + i, v[0])),
-            recOld(114090, '2025-04-01 08:09:10'),
             ...invalids.map((s, i) => recNew(114201 + i, s)),
             ...missings.map((s, i) => recNew(114301 + i, s)),
             ...doubles(),
@@ -163,7 +148,7 @@ describe('originTime', function() {
         it(`test originTime: 子行程以TZ=${tz}執行(鑑別前提)`, function() {
             assert.strict.equal(outs[tz].offsetMin, offsetMin)
             //每筆紀錄各下載1次(含keepAll之1筆), 皆走替身
-            assert.strict.equal(outs[tz].calls.length, valids.length + 1 + invalids.length + missings.length + doubles().length + 1)
+            assert.strict.equal(outs[tz].calls.length, valids.length + invalids.length + missings.length + doubles().length + 1)
         })
     })
 
@@ -178,7 +163,7 @@ describe('originTime', function() {
         })
 
         //R-TIME-01: 其餘欄位不因日期寫法之改變而改變
-        it(`test originTime: TZ=${tz}時新格式與舊格式之完整紀錄`, function() {
+        it(`test originTime: TZ=${tz}時之完整紀錄`, function() {
             assert.strict.deepEqual(outs[tz].results[0].ok, [{
                 id: '114101',
                 tag: '',
@@ -194,26 +179,11 @@ describe('originTime', function() {
                 longitude: '120.58',
                 latitude: '23.26',
             }])
-            assert.strict.deepEqual(outs[tz].results[valids.length].ok, [{
-                id: '114090',
-                tag: '',
-                number: '090',
-                time: '2025-04-01T08:09:10+08:00',
-                timeRec: '2025-04-01 08:09:10',
-                timeTag: '20250401080910',
-                ml: '4.2',
-                depth: '',
-                description: '',
-                location: '',
-                intensity: '',
-                longitude: '',
-                latitude: '',
-            }])
         })
 
         //R-TIME-02
         it(`test originTime: TZ=${tz}時不可解讀之originTime拋固定訊息之錯誤(不回顯值)`, function() {
-            let i0 = valids.length + 1
+            let i0 = valids.length
             invalids.forEach((s, i) => {
                 let r = outs[tz].results[i0 + i]
                 assert.strict.equal(r.err, msgFormat, `originTime[${s}]應拋錯, 實得${JSON.stringify(r.ok)}`)
@@ -222,26 +192,21 @@ describe('originTime', function() {
         })
 
         //R-TIME-03
-        it(`test originTime: TZ=${tz}時缺originTime或非字串之錯誤訊息維持原樣`, function() {
-            let i0 = valids.length + 1 + invalids.length
+        it(`test originTime: TZ=${tz}時缺originTime或非字串之錯誤訊息固定而不回顯值`, function() {
+            let i0 = valids.length + invalids.length
             let got = missings.map((s, i) => outs[tz].results[i0 + i].err)
-            assert.strict.deepEqual(got, [
-                '無法取得originTime[]',
-                '無法取得originTime[]',
-                '無法取得originTime[1750000000]',
-                '無法取得originTime[null]',
-            ])
+            assert.strict.deepEqual(got, missings.map(() => '無法取得originTime'))
         })
 
     })
 
-    //R-TIME-02: 同一筆另缺或錯規模欄位時, 拋出之訊息與改寫前相同
+    //R-TIME-02: 同一筆另缺或錯規模欄位時, 先檢查規模欄位
     it('test originTime: originTime與規模欄位皆不可用時拋規模欄位之訊息', function() {
-        let n = valids.length + 1 + invalids.length + missings.length
+        let n = valids.length + invalids.length + missings.length
         let got = outs.UTC.results.slice(n).map((r) => r.err)
         assert.strict.deepEqual(got, [
-            '無法取得magnitudeType[]',
-            '無法取得magnitudeValue[bad]',
+            '無法取得magnitudeType',
+            '無法取得magnitudeValue',
         ])
     })
 
