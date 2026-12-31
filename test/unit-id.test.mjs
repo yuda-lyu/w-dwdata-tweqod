@@ -6,14 +6,14 @@ import { initFolders, getEq, getRec, md5, writeRec, compareOf, successOf, runRou
 
 
 //規格(sgud/rule/rulebook.md):
-//R-FSE-05: 主鍵值字串化後之<id>與<id>.json兩者須能作Windows之檔名(各平台一致), 檔名至多255個字元; 不符者該項失敗而不寫任何檔, 本輪不取消; 不得有「列為成功而未進fdDwCurrent」之項
+//R-FSE-05: 主鍵值字串化後之<id>與<id>.json兩者須能作Windows之檔名(各平台一致), 檔名至多255個字元; 不符者該項失敗而不寫任何檔, 本輪不取消; 不得有「列為成功而未進fdDwCurrent」之項; 新增與變更項由w-dwdata-builder於呼叫處理函數之前判定, 故自訂之funAdd、funModify亦不收到不符之項, funRemove仍收到
 //R-FSE-12: 有限數字之主鍵值轉為字串後才比對與交給處理函數, 數據檔與結果檔內容維持原值; 同輪下載清單內主鍵值字串化後相同者以後處理者為準, 並以srLog.warn記1筆
-//R-FSE-13: 同輪清單內轉小寫後與較前之另一項相同者視同不能作檔名, 較前者照常
+//R-FSE-13: 同輪清單內逐字元轉小寫後與較前之另一項相同者視同不能作檔名, 較前者照常
 //下載清單由新至舊, 預設funDownload反轉後逐筆處理, 故陣列中較後者先處理
 describe('id', function() {
 
     let fdRoot = './test/_tmp/id'
-    let MSG = 'invalid id for result folder'
+    let MSG = 'invalid primary key value: must be a single file or folder name'
 
     after(function() {
         fs.rmSync(fdRoot, { recursive: true, force: true })
@@ -30,6 +30,8 @@ describe('id', function() {
     _.each([
         ['ASCII', 'Abc', 'abc'],
         ['非ASCII', 'É1', 'é1'],
+        ['字尾之希臘字母Σ', '\u0391\u03a3', '\u03b1\u03c3'],
+        ['ß與ẞ', '\u00df', '\u1e9e'],
     ], ([name, id1, id2], i) => {
         it(`test id: 同一批有僅大小寫不同之主鍵值(${name})時, 先處理者照常, 其後者列failed且不寫任何檔, 本輪不取消, 各輪結果一致`, async function() {
             let fds = init(`case-${i}`)
@@ -83,16 +85,22 @@ describe('id', function() {
         })
     })
 
-    it('test id: 自訂funAdd收到僅大小寫不同之全部各項, 由其自行處理', async function() {
-        let fds = init('caseFunAdd')
-        let ids = []
+    it('test id: 自訂之funAdd、funModify不收到主鍵值不能作檔名或與較前之項僅大小寫不同之項(該項列failed), 自訂之funRemove仍收到', async function() {
+        let fds = init('customFuns')
+        let got = []
+        let f = (mode) => async(v) => {
+            got.push([mode, v.id])
+        }
         let r = await runRound(fds, {
-            funDownloadEqs: async() => [getEq('abc', '2'), getEq('Abc', '1')],
-            funAdd: async(v) => {
-                ids.push(v.id)
-            },
+            funDownload: async() => _.map(['Abc', 'abc', 'x.', 'edit', 'a:b'], (id) => ({ id, hash: 'new' })),
+            funGetCurrent: async() => _.map(['edit', 'a:b', 'CON', 'old'], (id) => ({ id, hash: 'old' })),
+            funAdd: f('add'),
+            funModify: f('modify'),
+            funRemove: f('remove'),
         })
-        assert.strict.deepEqual([ids, r.res.failed], [['Abc', 'abc'], []])
+        assert.strict.deepEqual(_.sortBy(got, _.toString), [['add', 'Abc'], ['modify', 'edit'], ['remove', 'CON'], ['remove', 'old']])
+        assert.strict.deepEqual(_.mapValues(r.res.success, (v) => _.sortBy(v)), successOf({ add: ['Abc'], modify: ['edit'], remove: ['CON', 'old'] }))
+        assert.strict.deepEqual([_.sortBy(failsOf(r), _.toString), msgsOf(r)], [[['add', 'abc'], ['add', 'x.'], ['modify', 'a:b']], [MSG, MSG, MSG]])
     })
 
     it('test id: 自訂funDownload之清單改為僅大小寫不同之另一主鍵值時, 刪除舊項並新增新項, 其後之輪無差異', async function() {

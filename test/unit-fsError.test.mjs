@@ -16,10 +16,10 @@ import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
 //2. 階段函數(預設funDownload)拋錯: 取消本輪, 不逐項處理, fdDwCurrent維持前次內容
 //3. 選項fdResultTemp已移除(R-FSE-06): 傳入即忽略, 不建立、不清空、不寫入, 指向檔案或連結亦不影響本輪
 //4. 預設funRemove對fdResult/<id>(R-FSE-04): 該路徑無任何項目(lstat回報ENOENT、ENOTDIR)視為已刪除、列成功; 實體資料夾刪除之; 其他(檔案、符號連結、目錄連結, 含掛載點型目錄連結與目標已不存在者, 及無法讀取者)列failed, 不刪除亦不跟隨連結
-//5. 預設處理函數之主鍵值(R-FSE-05): <id>與<id>.json兩者各平台一律依Windows之規則須為單一名稱(wsemi之isFileName, platform為'win32'且win32Strict: 非空、非'.'與'..'、不含'/'、反斜線、NUL、冒號、Windows檔名不允許之字元與控制字元, 不為保留裝置名、不以點或空白結尾), 檔名至多255個字元, 且<資料夾>/<id>嚴格位於該資料夾內(wsemi之isPathInside); 不符者預設funDownload不寫其檔, 逐項函數列failed(固定訊息, 不帶主鍵值), 不動任何檔案, 本輪不取消
+//5. 預設處理函數之主鍵值(R-FSE-05): <id>與<id>.json兩者各平台一律依Windows之規則須為單一名稱(wsemi之isFileName, platform為'win32'且win32Strict: 非空、非'.'與'..'、不含'/'、反斜線、NUL、冒號、Windows檔名不允許之字元與控制字元, 不為保留裝置名、不以點或空白結尾), 檔名至多255個字元, 且<資料夾>/<id>嚴格位於該資料夾內(wsemi之isPathInside); 不符者預設funDownload不寫其檔, 該項列failed(固定訊息, 不帶主鍵值; 新增與變更項由w-dwdata-builder於呼叫funAdd、funModify之前判定, 刪除項由預設funRemove判定, 兩者之訊息不同), 不動任何檔案, 本輪不取消
 //6. 預設funAdd與funModify清除舊結果(R-FSE-03)時, 非實體資料夾之項目(檔案、連結、掛載點型目錄連結)只移除本身; 掛載點型目錄連結作為結果資料夾時不視為資料夾; fdDwAttime、fdDwCurrent本身為連結者於建構即拒絕(R-OPT-10)
 //7. 任務狀態夾(fdTaskCpActualSrc、fdTaskCpSrc)無法建立或使用時(R-FSE-08, 由依賴w-data-scheduler於建構時判定): 本庫工廠函數回傳之Promise以固定訊息(不帶路徑)reject, 不呼叫funDownload、不建立事件流程
-//8. 讀不到不當成沒有(R-FSE-03、R-FSE-09): fdResult/<id>有無項目無法判定時, 預設funAdd、funModify不建立亦不寫入而列failed; 預設funDownload、funGetCurrent列舉得空清單而夾內有項目或再次讀取遭拒時取消本輪
+//8. 讀不到不當成沒有(R-FSE-03、R-FSE-09): fdResult/<id>有無項目無法判定時, 預設funAdd、funModify不建立亦不寫入而列failed; 預設funDownload、funGetCurrent列舉或讀取數據檔遭拒時取消本輪(見unit-current)
 //各失敗原因以真實檔案系統狀況製造(來源檔不存在、目的位置被檔案占用、結果位置為連結); 難以決定性製造者(刪除、寫入或讀取被拒)以fs之替身對指定路徑拋出系統錯誤
 describe('fsError', function() {
 
@@ -198,35 +198,6 @@ describe('fsError', function() {
         }
     }
 
-    //mockListEmpty, 令fs.readdirSync於fp之第skip+1次呼叫回傳空陣列(模擬列舉得空而夾內實有項目); codeAfter有給時其後各次拋該代碼之錯誤
-    let mockListEmpty = (fp, { skip = 0, codeAfter = '' } = {}) => {
-        let ori = fs.readdirSync
-        let calls = 0
-        let m = mock.method(fs, 'readdirSync', function(...args) {
-            if (typeof args[0] === 'string' && path.resolve(args[0]) === path.resolve(fp)) {
-                calls++
-                if (calls === skip + 1) {
-                    return []
-                }
-                if (codeAfter && calls > skip + 1) {
-                    let err = new Error(`${codeAfter}: mock failure, readdirSync '${args[0]}'`)
-                    err.code = codeAfter
-                    throw err
-                }
-            }
-            return ori.apply(this, args)
-        })
-        let o = {
-            restore: () => {
-                m.mock.restore()
-                _.pull(mocks, o)
-            },
-            calls: () => calls,
-        }
-        mocks.push(o)
-        return o
-    }
-
     //pickErr, 取錯誤物件之訊息、代碼、cause(不得附原錯誤)與可列舉之自有屬性名
     let pickErr = (err) => {
         return { msg: err.message, code: err.code, cause: err.cause, keys: Object.keys(err) }
@@ -240,6 +211,11 @@ describe('fsError', function() {
             { type: 'error', event, id, ...(code === undefined ? {} : { code }), msg },
             { type: 'warn', event: 'fail-items-stage-main', numFail: 1, items: [item], msg: 'some items failed' },
         ]
+    }
+
+    //msgIdOf, 主鍵值不能作檔名之項之固定訊息
+    let msgIdOf = (mode) => {
+        return mode === 'remove' ? 'invalid id for result folder' : 'invalid primary key value: must be a single file or folder name'
     }
 
     //failedOf, 本輪結果之failed預期內容
@@ -907,60 +883,12 @@ describe('fsError', function() {
                         assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a), tag)
                         assert.strict.deepEqual(r.current[idA], getRec(a), tag)
                     }
-                    assert.strict.deepEqual(rejects, [0, 1], '建構當下取兩次狀態(是否為連結、是否為資料夾), 其後之讀不到不使工廠函數拒絕')
+                    //建構當下由本套件與w-dwdata-builder依次取狀態(是否為連結、是否為資料夾), 其次數不屬本套件之規格, 故只要求拒絕者為起首連續之各次
+                    assert.ok(rejects.length >= 2 && rejects.length < n, `建構當下拒絕之次數${rejects.length}/${n}`)
+                    assert.strict.deepEqual(rejects, _.range(rejects.length), '其後之讀不到不使工廠函數拒絕')
                 }
             }
         })
-    })
-
-    it('test fsError: 預設funDownload列舉fdDwAttime得空清單而夾內有項目時取消本輪(讀不到不當成空), 舊項之結果保留', async () => {
-        let n = (await runAged('listAttime', 'fdDwAttime', (fd) => mockListEmpty(fd, { skip: Infinity }))).m.calls()
-        let msgs = []
-        for (let skip = 0; skip < n; skip++) {
-            let { a, r } = await runAged('listAttime', 'fdDwAttime', (fd) => mockListEmpty(fd, { skip }))
-            assert.strict.deepEqual(r.res.success.remove, [], `skip=${skip}`)
-            assert.strict.deepEqual(_.pick(r.result, `${idA}/${idA}.json`), getRes(a), `skip=${skip}`)
-            if (r.res.msgCancel !== '') {
-                msgs.push({ msgCancel: r.res.msgCancel, errs: r.errs.map(pickErr) })
-            }
-        }
-        assert.strict.deepEqual(msgs, [{ msgCancel: 'error at proc-callfun-download', errs: [{ msg: 'failed to list fdDwAttime', code: undefined, cause: undefined, keys: [] }] }])
-    })
-
-    _.each([
-        { tag: 'listCurrent', name: '', codeAfter: '', err: { msg: 'failed to list fdDwCurrent', code: undefined, cause: undefined, keys: [] } },
-        { tag: 'listCurrentDenied', name: '且再次讀取遭拒', codeAfter: 'EACCES', err: { msg: 'failed to list fdDwCurrent', code: 'EACCES', cause: undefined, keys: ['code'] } },
-    ], (c) => {
-        it(`test fsError: 預設funGetCurrent列舉fdDwCurrent得空清單而夾內有項目${c.name}時取消本輪, 結果與fdDwCurrent不變, 排除後下輪成功`, async () => {
-            let { fds, a, b } = await setupAB(c.tag)
-            let m = mockListEmpty(fds.fdDwCurrent, { codeAfter: c.codeAfter })
-
-            let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
-            m.restore()
-            assert.strict.deepEqual(r1.res, resOf({ msgCancel: 'error at proc-callfun-getCurrent' }))
-            assert.strict.deepEqual(r1.errs.map(pickErr), [c.err])
-            assert.strict.deepEqual(r1.current, { [idA]: getRec(a), [idB]: getRec(b) })
-            assert.strict.deepEqual(r1.result, getRes(a, b))
-
-            let r2 = await run(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
-            assert.strict.deepEqual(r2.res, resOf({ remove: [idA], same: 1 }))
-        })
-    })
-
-    it('test fsError: 預設funGetCurrent列舉fdDwCurrent得空清單而夾內僅有1項時亦取消本輪, 結果與fdDwCurrent不變', async () => {
-        let fds = initFolders('listCurrentOne')
-        let a = getEq(idA, '10.1')
-        let b = getEq(idB, '10.2')
-        await run(fds, { funDownload: funDownloadOf(fds, [a], [idA]) })
-        let m = mockListEmpty(fds.fdDwCurrent)
-
-        let r = await runCapture(fds, { funDownload: funDownloadOf(fds, [b], [idB]) })
-        m.restore()
-
-        assert.strict.deepEqual(r.res, resOf({ msgCancel: 'error at proc-callfun-getCurrent' }))
-        assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: 'failed to list fdDwCurrent', code: undefined, cause: undefined, keys: [] }])
-        assert.strict.deepEqual(r.current, { [idA]: getRec(a) })
-        assert.strict.deepEqual(r.result, getRes(a))
     })
 
     _.each([
@@ -1129,8 +1057,8 @@ describe('fsError', function() {
                 let r = await runCapture(fds, { funDownload, funGetCurrent, onChange })
 
                 assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id), same: mode === 'remove' ? 1 : 0 }))
-                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
-                assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: 'invalid id for result folder', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, msgIdOf(mode)))
+                assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: msgIdOf(mode), code: undefined, cause: undefined, keys: [] }])
 
                 //僅正常項之結果改變
                 let expected = { ...before }
@@ -1215,8 +1143,8 @@ describe('fsError', function() {
                 let r = await runCapture(fds, { funDownloadEqs: eqsOf(bad, good), funGetCurrent, onChange })
 
                 assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id) }))
-                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
-                assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: 'invalid id for result folder', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, msgIdOf(mode)))
+                assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: msgIdOf(mode), code: undefined, cause: undefined, keys: [] }])
 
                 //僅正常項寫出數據檔與結果
                 let expected = {
@@ -1300,7 +1228,7 @@ describe('fsError', function() {
             assert.strict.deepEqual(r.res.msgCancel, '')
             assert.strict.deepEqual(r.res.success, { add: [idB], modify: [], remove: [] })
             assert.strict.deepEqual(r.res.failed.map((v) => [v.id, v.mode]), idsWinOnly.map((id) => [id, 'remove']))
-            assert.strict.deepEqual(r.errs.map((e) => e.message), idsWinOnly.map(() => 'invalid id for result folder'))
+            assert.strict.deepEqual(r.errs.map((e) => e.message), idsWinOnly.map(() => msgIdOf('remove')))
         })
 
         _.each([['add', 'funAdd'], ['modify', 'funModify']], ([mode, nameFun]) => {
@@ -1317,7 +1245,7 @@ describe('fsError', function() {
                 assert.strict.deepEqual(r.res.msgCancel, '')
                 assert.strict.deepEqual(r.res.success[mode], [idB])
                 assert.strict.deepEqual(r.res.failed.map((v) => [v.id, v.mode]), idsWinOnly.map((id) => [id, mode]))
-                assert.strict.deepEqual(r.errs.map((e) => e.message), idsWinOnly.map(() => 'invalid id for result folder'))
+                assert.strict.deepEqual(r.errs.map((e) => e.message), idsWinOnly.map(() => msgIdOf(mode)))
                 assert.strict.deepEqual(readdirOri(fds.fdResult).sort(), [idB, 'keep'])
                 assert.strict.deepEqual(fs.readFileSync(`${fds.fdResult}/${idB}/${idB}.json`, 'utf8'), JSON.stringify(good))
             })
@@ -1331,7 +1259,7 @@ describe('fsError', function() {
             let r = await withPlatform(platform, () => runCapture(fds, { funDownloadEqs: eqsOf(...bads, good) }))
             assert.strict.deepEqual([r.res.msgCancel, r.res.success.add], ['', [idB]])
             assert.strict.deepEqual(r.res.failed.map((v) => v.id).sort(), idsWinOnly.slice().sort())
-            assert.strict.deepEqual(r.errs.map((e) => e.message), idsWinOnly.map(() => 'invalid id for result folder'))
+            assert.strict.deepEqual(r.errs.map((e) => e.message), idsWinOnly.map(() => msgIdOf('add')))
             assert.strict.deepEqual([fds.fdDwStorage, fds.fdDwAttime, fds.fdDwCurrent].map((fd) => readdirOri(fd)), [[`${idB}.json`], [`${idB}.json`], [`${idB}.json`]])
         })
 
@@ -1349,7 +1277,7 @@ describe('fsError', function() {
             assert.strict.deepEqual(r.res.msgCancel, '', platform)
             assert.strict.deepEqual(r.res.success.add, idsGood.map(String), platform)
             assert.strict.deepEqual(r.res.failed.map((v) => v.id), idsBad, platform)
-            assert.strict.deepEqual(r.errs.map((e) => e.message), idsBad.map(() => 'invalid id for result folder'), platform)
+            assert.strict.deepEqual(r.errs.map((e) => e.message), idsBad.map(() => msgIdOf('add')), platform)
         }
     })
 
@@ -1430,8 +1358,8 @@ describe('fsError', function() {
                 let r = await runCapture(fds, { funDownload, funGetCurrent, onChange })
 
                 assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id), same: 1 }))
-                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
-                assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: 'invalid id for result folder', code: undefined, cause: undefined, keys: [] }])
+                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, msgIdOf(mode)))
+                assert.strict.deepEqual(r.errs.map(pickErr), [{ msg: msgIdOf(mode), code: undefined, cause: undefined, keys: [] }])
                 assert.strict.deepEqual(atEnd, expectedWin(before, mode, good))
                 assert.strict.deepEqual(r.current, currentWin(mode, good, stay))
             })
@@ -1454,7 +1382,7 @@ describe('fsError', function() {
                 let r = await runCapture(fds, { funDownloadEqs: eqsOf(bad, good, stay), funGetCurrent, onChange })
 
                 assert.strict.deepEqual(r.res, resOf({ [mode]: [idB], failed: failedOf(mode, c.id), same: 1 }))
-                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, 'invalid id for result folder'))
+                assert.strict.deepEqual(r.evs, evsItemFail(mode, c.id, msgIdOf(mode)))
                 let expected = {
                     ...expectedWin(before, mode, good),
                     [`other/fdDwStorage/${idB}.json`]: JSON.stringify(good),
@@ -1490,7 +1418,7 @@ describe('fsError', function() {
         assert.strict.deepEqual(r.res.success, { add: [fresh.id], modify: [idB], remove: [] })
         let expectFailed = [..._.map(badAdds, (v) => [v.id, 'add']), [bad.id, 'modify']]
         assert.strict.deepEqual(_.sortBy(_.map(r.res.failed, (v) => [v.id, v.mode]), 0), _.sortBy(expectFailed, 0))
-        assert.strict.deepEqual(r.errs.map((e) => e.message), expectFailed.map(() => 'invalid id for result folder'))
+        assert.strict.deepEqual(r.errs.map((e) => e.message), expectFailed.map(([, mode]) => msgIdOf(mode)))
         assert.strict.deepEqual(_.filter(r.evs, (v) => v.event.startsWith('cancel-stage')), [])
         let expected = {
             ...before,
@@ -1536,12 +1464,12 @@ describe('fsError', function() {
         let ids = ['CON', 'CON.1', 'x.', 'y ']
         let good = getEq(idB, '10.2')
         let fds = initFolders('oddName')
-        let errs = ids.map(() => ({ msg: 'invalid id for result folder', code: undefined, cause: undefined, keys: [] }))
+        let errsOf = (mode) => ids.map(() => ({ msg: msgIdOf(mode), code: undefined, cause: undefined, keys: [] }))
         let evsOf = (r) => r.evs.map((v) => v.event).filter((v) => v === 'move-data-to-current')
 
         let r1 = await runCapture(fds, { funDownloadEqs: eqsOf(...ids.map((id) => getEq(id, '10.1')), good) })
         assert.strict.deepEqual([r1.res.msgCancel, r1.res.success.add, r1.res.failed.map((v) => v.id).sort()], ['', [idB], ids])
-        assert.strict.deepEqual(r1.errs.map(pickErr), errs)
+        assert.strict.deepEqual(r1.errs.map(pickErr), errsOf('add'))
         assert.strict.deepEqual([fds.fdResult, fds.fdDwStorage, fds.fdDwCurrent].map((fd) => readdirOri(fd)), [[idB], [`${idB}.json`], [`${idB}.json`]])
         assert.strict.deepEqual(evsOf(r1), [])
 
@@ -1550,13 +1478,13 @@ describe('fsError', function() {
         let good2 = getEq(idB, '20.2')
         let r2 = await runCapture(fds, { funDownloadEqs: eqsOf(...ids.map((id) => getEq(id, '20.1')), good2), funGetCurrent: funCurrentOf(...recsOld, getRec(good)) })
         assert.strict.deepEqual([r2.res.msgCancel, r2.res.success, r2.res.failed.map((v) => [v.mode, v.id]).sort()], ['', { add: [], modify: [idB], remove: [] }, ids.map((id) => ['modify', id])])
-        assert.strict.deepEqual(r2.errs.map(pickErr), errs)
+        assert.strict.deepEqual(r2.errs.map(pickErr), errsOf('modify'))
         assert.strict.deepEqual(evsOf(r2), [])
 
         let good3 = getEq(idB, '30.2')
         let r3 = await runCapture(fds, { funDownload: funDownloadListed(fds, [getRec(good3)], [good3]), funGetCurrent: funCurrentOf(...recsOld, getRec(good2)) })
         assert.strict.deepEqual([r3.res.success, r3.res.failed.map((v) => [v.mode, v.id]).sort()], [{ add: [], modify: [idB], remove: [] }, ids.map((id) => ['remove', id])])
-        assert.strict.deepEqual(r3.errs.map(pickErr), errs)
+        assert.strict.deepEqual(r3.errs.map(pickErr), errsOf('remove'))
         assert.strict.deepEqual(evsOf(r3), [])
         assert.strict.deepEqual(r3.current, { [idB]: getRec(good3) })
         assert.strict.deepEqual(r3.result, getRes(good3))

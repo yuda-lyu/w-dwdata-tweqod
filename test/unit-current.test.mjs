@@ -266,6 +266,38 @@ describe('current', function() {
         assert.strict.deepEqual(r2.res.success.modify, [idB])
     })
 
+    it('test current: 使用自訂funDownload而fdDwCurrent第1層有目錄連結時, 於讀取前次數據時取消本輪, 不呼叫任何處理函數, 指向處不變, 移除後恢復', async function() {
+        let fds = await setupAB('innerLinkCustom')
+        let fdOut = `${fdRoot}/innerLinkCustom/out`
+        fs.mkdirSync(fdOut)
+        writeRec(fdOut, '114199', { id: '114199', hash: 'h' })
+        let fpLink = `${fds.fdDwCurrent}/link`
+        fs.symlinkSync(path.resolve(fdOut), fpLink, 'junction')
+        let calls = []
+        let f = async(v) => {
+            calls.push(v.id)
+        }
+        let opt = {
+            funDownload: async() => {
+                writeRec(fds.fdDwAttime, idB, getRec(b2))
+                return [getRec(a), getRec(b2)]
+            },
+            funAdd: f,
+            funModify: f,
+            funRemove: f,
+        }
+        let event = 'proc-callfun-getCurrent'
+        for (let i = 0; i < 2; i++) {
+            let r = await runRound(fds, opt)
+            assert.strict.deepEqual(r.res, { success: successOf(), failed: [], msgCancel: `error at ${event}`, compare: null })
+            assert.strict.deepEqual([r.errEvs, calls], [[{ event, msg: 'invalid fdDwCurrent: must not contain a symbolic link or junction' }], []])
+            assert.strict.deepEqual([r.fd.fdDwCurrent, readTree(fdOut)], [{ ...recsOf(a, b), link: '<link>' }, { '114199.json': JSON.stringify({ id: '114199', hash: 'h' }) }])
+        }
+        fs.unlinkSync(fpLink)
+        let r2 = await runRound(fds, opt)
+        assert.strict.deepEqual([r2.res.success.modify, calls, r2.fd.fdDwCurrent], [[idB], [idB], recsOf(a, b2)])
+    })
+
     //srLog.warn之隔離: 兩種紀錄皆經同一呼叫函數
     let warnCases = [
         ['同步拋錯', () => ({

@@ -9,7 +9,7 @@ import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
 
 
 //規格(sgud/rule/rulebook.md之R-WS-01、R-FSE-10; wsemi列舉函數之第2參數為opt, 未給opt.levelLimit即窮舉全部層級):
-//數據檔之列舉集中於src/WDwdataTweqod.mjs之readDataItems, 僅限第1層(opt.levelLimit為1), 只讀取名稱為<id>.json之一般檔案, 子資料夾與其內之檔案皆不讀取; 呼叫端2處:
+//數據檔之列舉由w-dwdata-builder之readDataItems為之, 僅限第1層, 只讀取名稱為<id>.json之一般檔案, 子資料夾與其內之檔案皆不讀取; 呼叫端2處:
 //1. 預設funGetCurrent(funGetCurrentDef)讀取fdDwCurrent
 //2. 預設funDownload(funDownloadDef)讀取fdDwAttime(其為fdDwCurrent之複本)
 //

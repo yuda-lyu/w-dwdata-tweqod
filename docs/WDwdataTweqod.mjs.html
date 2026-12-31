@@ -55,12 +55,10 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import ispm from 'wsemi/src/ispm.mjs'
 import haskey from 'wsemi/src/haskey.mjs'
 import str2md5 from 'wsemi/src/str2md5.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
-import genErr from 'wsemi/src/genErr.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsCopyFileSafe from 'wsemi/src/fsCopyFileSafe.mjs'
@@ -70,14 +68,14 @@ import fsCopyFolder from 'wsemi/src/fsCopyFolder.mjs'
 import fsIsPathOverlap from 'wsemi/src/fsIsPathOverlap.mjs'
 import fsDeleteFile from 'wsemi/src/fsDeleteFile.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
-import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
-import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
-import isFileName from 'wsemi/src/isFileName.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import WDwdataBuilder from 'w-dwdata-builder/src/WDwdataBuilder.mjs'
+import readDataItems from 'w-dwdata-builder/src/readDataItems.mjs'
+import isIdName from 'w-dwdata-builder/src/isIdName.mjs'
+import genIsCaseDup from 'w-dwdata-builder/src/genIsCaseDup.mjs'
 import downloadEqs from './downloadEqs.mjs'
 
 
@@ -109,61 +107,6 @@ let getNoEntryResult = (fp) => {
 }
 
 
-//getListResult, 列舉資料夾fd第1層之項目, 回傳形式同wsemi之檔案函數: 成功回傳{ success: fsTreeFolder之清單 }, 讀不到fd(fsTreeFolder拋錯)回傳{ error }
-//清單為空時另確認fd確實沒有項目, 據不實之空清單比對會把舊項判為刪除: 較舊版本之fsTreeFolder讀不到時曾回傳空陣列而不拋錯, 故留作防護
-let getListResult = (fd) => {
-
-    try {
-        let vfps = fsTreeFolder(fd, { levelLimit: 1 })
-        if (vfps.length === 0 &amp;&amp; fs.readdirSync(fd).length > 0) {
-            return { error: 'items are not listed' }
-        }
-        return { success: vfps }
-    }
-    catch (err) {
-        return { error: err }
-    }
-}
-
-
-//readDataItems, 讀取資料夾fd(訊息以name稱之)第1層之數據檔&lt;id>.json, 回傳{ items: 各檔之數據, others: 其餘項目(fsTreeFolder之格式), numInvalid: 其中名稱為.json而內容無效之檔案數 }
-//不是名稱以.json結尾之一般檔案者(暫存檔、系統檔、子資料夾)不讀取; 讀得到而內容不是JSON、不是一般物件、主鍵值不是非空字串或有限數字、主鍵值與檔名不符者為無效, 視為沒有該項; 讀取本身失敗(占用、無權限)者拋固定訊息之錯誤(系統錯誤碼設於code), 不得當成沒有該項
-let readDataItems = (fd, name) => {
-
-    //vfps
-    let vfps = chkFsResult(getListResult(fd), `failed to list ${name}`)
-
-    //items, others, numInvalid
-    let items = []
-    let others = []
-    let numInvalid = 0
-    each(vfps, (v) => {
-
-        //check
-        if (!v.name.endsWith('.json') || chkFsResult(fsGetEntryKind(v.path), `failed to read ${name}`) !== 'file') {
-            others.push(v)
-            return true
-        }
-
-        //o, 不是JSON者為null
-        let r = fsReadJson(v.path)
-        let o = r.state === 'corrupt' ? null : chkFsResult(r, `failed to read ${name}`)
-
-        //check
-        if (!isobj(o) || !(isestr(o.id) || Number.isFinite(o.id)) || `${o.id}.json` !== v.name) {
-            others.push(v)
-            numInvalid++
-            return true
-        }
-
-        items.push(o)
-
-    })
-
-    return { items, others, numInvalid }
-}
-
-
 //strIds, 清單各項之主鍵值為有限數字者轉為字串(複製該項, 不改動傳入之項), 使比對不因數字與字串之別而拋錯或判為不同項; 其餘主鍵值與不是陣列之清單原樣回傳, 由排程器判錯
 let strIds = (items) => {
     if (!isarr(items)) {
@@ -175,30 +118,8 @@ let strIds = (items) => {
 }
 
 
-//isIdName, 主鍵值字串化後之名稱能否作檔名: 結果資料夾名&lt;id>與檔名&lt;id>.json兩者皆須為單一名稱, 檔名至多255個字元
-//各平台一律依Windows之規則(含保留裝置名、以點或空白結尾), 同w-dwdata-builder逐項搬移時之判定, 免該項處理成功而搬移被略過
-let isIdName = (name) => {
-    let fn = `${name}.json`
-    let opt = { platform: 'win32', win32Strict: true }
-    return fn.length &lt;= 255 &amp;&amp; isFileName(name, opt) &amp;&amp; isFileName(fn, opt)
-}
-
-
-//genIsCaseDup, 產生判定函數, 依序給入同一輪清單各項之名稱: 與較前給入之另一名稱僅大小寫不同者回傳true(不分大小寫之檔案系統上兩者為同一檔案), 與較前者完全相同者回傳false
-let genIsCaseDup = () => {
-    let kp = new Map()
-    return (name) => {
-        let k = name.toLowerCase()
-        if (!kp.has(k)) {
-            kp.set(k, name)
-        }
-        return kp.get(k) !== name
-    }
-}
-
-
-//getFdResultItem, 取得主鍵值id之結果資料夾路徑&lt;fdResult>/&lt;id>, 預設funRemove、funAdd、funModify須於任何檔案操作前呼叫
-//id字串化後不能作檔名(isIdName)或&lt;fdResult>/&lt;id>不嚴格位於fdResult內(wsemi之isPathInside)者, 拋出固定訊息之錯誤(不帶主鍵值)
+//getFdResultItem, 取得主鍵值id之結果資料夾路徑&lt;fdResult>/&lt;id>, 預設funRemove、funAdd、funModify須於任何檔案操作前呼叫(新增與變更項之主鍵值已由w-dwdata-builder先判定, 此處另核對組出之位置)
+//id字串化後不能作檔名(w-dwdata-builder之isIdName)或&lt;fdResult>/&lt;id>不嚴格位於fdResult內(wsemi之isPathInside)者, 拋出固定訊息之錯誤(不帶主鍵值)
 let getFdResultItem = (fdResult, id) => {
 
     //name
@@ -257,17 +178,17 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 執行階段最新hash數據放置於fdDwAttime，結束前只把本輪處理成功之項更新至fdDwCurrent(全部成功時為完全同步；處理失敗或未處理之項維持前次內容、下輪重試；沒有差異或本輪取消時不更新)，見w-dwdata-builder
  *
- * 預設之funGetCurrent與funDownload只取fdDwCurrent第1層之`&lt;id>.json`檔案，其他檔案與子資料夾略過；內容不是JSON、不是一般物件或主鍵值與檔名不符者視為沒有該項(本輪下載有該項時以新增重新處理)，以srLog.warn記一筆；兩者皆於完全同步時自fdDwCurrent清除。讀取本身失敗(檔案被占用、沒有權限)或fdDwCurrent內有連結者，取消本輪
+ * 預設之funGetCurrent與funDownload只取fdDwCurrent第1層之`&lt;id>.json`檔案，其他檔案與子資料夾略過；內容不是JSON、不是一般物件或主鍵值與檔名不符者視為沒有該項(本輪下載有該項時以新增重新處理)，以srLog.warn記一筆；兩者皆於完全同步時自fdDwCurrent清除(本次清單內有不能作檔名之主鍵值之輪不完全同步)。讀取本身失敗(檔案被占用、沒有權限)或fdDwCurrent內有連結者(自訂funDownload時只看第1層)，取消本輪
  *
  * 執行階段最新數據放置於fdResult。舊版之選項fdResultTemp(暫存資料夾)已移除，傳入即忽略：不建立、不清空，所指之檔案或連結不影響執行
  *
- * 預設之funDownload、funGetCurrent、funRemove、funAdd、funModify，其下載與檔案操作失敗時拋出固定訊息之錯誤(不帶網址、路徑與原錯誤訊息，有代碼者另設於code)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload、funGetCurrent失敗者取消本輪
+ * 預設之funDownload、funGetCurrent、funRemove、funAdd、funModify，其下載與檔案操作失敗時拋出固定訊息之錯誤(不帶網址、路徑與原錯誤訊息，有代碼者另設於code，取得HTTP狀態碼者另設於httpStatus)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload、funGetCurrent失敗者取消本輪
  *
  * 預設funDownload先下載成功才清空fdDwAttime，下載失敗時各資料夾不變；寫入fdDwStorage與fdDwAttime皆以暫存檔加rename，寫到一半失敗時既有之檔不變(檔案被其他程式占用時重試至多3次)
  *
  * 主鍵值id為有限數字者一律轉為字串後才比對與交給各處理函數，事件與結果之id亦為字串，fdDwStorage與fdResult內之數據維持原值；同一輪下載之主鍵值字串化後相同者，以清單中較前者(較新)為準，並以srLog.warn記一筆
  *
- * 預設處理函數要求`&lt;id>`與`&lt;id>.json`皆能作為Windows之檔名，各作業系統一致：非空、非`.`與`..`、不含`/`、反斜線、冒號、`&lt;`、`>`、`"`、`|`、`?`、`*`與控制字元，不為保留裝置名(如`CON`、`NUL`，含`CON.1`之類帶副檔名者)，不以點或空白結尾，且`&lt;id>.json`至多255個字元；同一輪下載清單內與另一較先處理之項僅大小寫不同者亦視為不符，較先者照常。預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)；預設funRemove、funAdd、funModify對不符之項列為失敗(訊息`invalid id for result folder`)且不動任何檔案，本輪不取消、其他項照常處理；自訂之funRemove、funAdd、funModify仍會收到各該項。例外：主鍵值不是非空字串或有限數字(如`''`、`null`、`undefined`、`NaN`)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent
+ * 新增項與變更項之`&lt;id>`與`&lt;id>.json`皆須能作為Windows之檔名，各作業系統一致：非空、非`.`與`..`、不含`/`、反斜線、冒號、`&lt;`、`>`、`"`、`|`、`?`、`*`與控制字元，不為保留裝置名(如`CON`、`NUL`，含`CON.1`之類帶副檔名者)，不以點或空白結尾，且`&lt;id>.json`至多255個字元；同一輪下載清單內與另一較先處理之項僅大小寫不同者(逐字元轉小寫後相同)亦視為不符，較先者照常。預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)，由w-dwdata-builder列為失敗(訊息`invalid primary key value: must be a single file or folder name`)而不呼叫funAdd、funModify(預設與自訂皆然)，本輪不取消、其他項照常處理。刪除項不作此判定：自訂之funRemove仍會收到，預設funRemove對不能作檔名者列為失敗(訊息`invalid id for result folder`)且不動任何檔案。例外：主鍵值不是非空字串或有限數字(如`''`、`null`、`undefined`、`NaN`)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent
  *
  * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename；檔案被其他程式占用時重試至多3次，同步等待合計約0.3秒)，之後才刪除`fdResult/&lt;id>`內其他項目；寫入失敗時舊結果不變。`fdResult/&lt;id>/&lt;id>.json`已是資料夾或連結者不寫入，該項列為失敗
  *
@@ -279,7 +200,7 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 上述檢測全部通過後才建立資料夾(fdTagRemove僅timeToleranceRemove大於0時建立)，故檢測不過時不會留下任何新建之資料夾；資料夾建不起來或路徑不是資料夾(指向資料夾之連結視為資料夾)即reject(訊息`invalid &lt;鍵名>: can not be created or used as a folder`，系統錯誤碼設於code，不帶路徑)，此時已建立之前面各資料夾仍保留
  *
- * @param {String} token 輸入氣象署OpenData之API用token字串，funDownload與funDownloadEqs皆未給時用於連線下載，須為非空白字串，否則reject；有給任一者不使用亦不檢核；前後空白與檔首標記會去除，並經編碼後放入網址；下載失敗(逾時60秒〔含回應本文之讀取〕、連線失敗、HTTP狀態碼非2xx、回應不是JSON或沒有地震清單)時取消本輪，錯誤為固定訊息，不含token與網址
+ * @param {String} token 輸入氣象署OpenData之API用token字串，funDownload與funDownloadEqs皆未給時用於連線下載，須為非空白字串，否則reject；有給任一者不使用亦不檢核；前後空白與檔首標記會去除，並經編碼後放入網址；下載失敗(逾時60秒〔含回應本文之讀取〕、連線失敗、HTTP狀態碼非2xx、回應不是JSON、沒有地震清單或紀錄缺必要欄位)時取消本輪，錯誤為固定訊息並帶code，不含token與網址
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Boolean} [opt.keepAllData=true] 輸入是否儲存全部資料，氣象署地震資料內Intensity可能常變更而觸發事件，可設定keepAllData=false只基於重要數據進行偵測。預設true
  * @param {String} [opt.fdTagRemove='./_tagRemove'] 輸入暫存標記為刪除數據資料夾字串，須為非空白字串，預設'./_tagRemove'
@@ -472,8 +393,8 @@ let WDwdataTweqod = async(token, opt = {}) => {
             chkFsResult(fsCreateFolder(fd, { followLink: true }), 'failed to create folder')
         }
         catch (err) {
-            let msg = `invalid ${name}: can not be created or used as a folder`
-            throw err.code ? genErr(err.code, msg) : new Error(msg)
+            //由已轉換之錯誤再轉, 免帶出wsemi之說明字串(reason)
+            chkFsResult({ error: err }, `invalid ${name}: can not be created or used as a folder`)
         }
     }
 
@@ -541,7 +462,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
         chkFsResult(fsCopyFolder(fdDwCurrent, fdDwAttime), 'failed to copy fdDwCurrent to fdDwAttime')
 
         //ltdtHashOld, 數據來源為fdDwCurrent, 故為舊hash數據清單
-        let { items: ltdtHashOld, others } = readDataItems(fdDwAttime, 'fdDwAttime')
+        let { items: ltdtHashOld, others } = readDataItems(fdDwAttime, 'fdDwAttime', 'id')
 
         //自fdDwAttime清除不列入清單之項目, 使本輪完全同步時fdDwCurrent內之同名項目一併清除
         each(others, (v) => {
@@ -554,7 +475,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
         //kpHash, 基於舊hash數據建構字典物件; 原型為null使主鍵值'__proto__'、'constructor'等亦為一般鍵, 且鍵之次序同一般物件
         let kpHash = Object.create(null)
         each(ltdtHashOld, (v) => {
-            isCaseDup(`${v.id}`)
+            isCaseDup(v.id)
             kpHash[v.id] = v
         })
 
@@ -574,7 +495,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
             }
             names.add(name)
 
-            //bSave, 名稱不能作檔名(isIdName)、不嚴格位於fdDwStorage、fdDwAttime內(isPathInside)或與較前之項僅大小寫不同之項不寫任何檔, 仍列入清單, 由逐項處理函數判為失敗, 不中止本輪
+            //bSave, 名稱不能作檔名(isIdName)、不嚴格位於fdDwStorage、fdDwAttime內(isPathInside)或與較前之項僅大小寫不同之項不寫任何檔, 仍列入清單, 由w-dwdata-builder以同一判準判為失敗, 不中止本輪
             let bSave = !isCaseDup(name) &amp;&amp; isIdName(name) &amp;&amp; isPathInside(fdDwStorage, `${fdDwStorage}/${name}`) &amp;&amp; isPathInside(fdDwAttime, `${fdDwAttime}/${name}`)
 
             //j
@@ -644,32 +565,16 @@ let WDwdataTweqod = async(token, opt = {}) => {
         funDownload = funDownloadDef
     }
 
-    //namesCaseDup, 下載清單內與較前之項僅大小寫不同之名稱, 預設funAdd與funModify判為失敗; 每次建構只執行一輪, 故不清空
-    let namesCaseDup = new Set()
-
     //funDownloadNec, 取得本輪下載清單(預設或自訂之funDownload), 主鍵值之數字轉為字串
     let funDownloadNec = async() => {
-
-        //items
-        let items = strIds(await funDownload())
-
-        //namesCaseDup
-        let isCaseDup = genIsCaseDup()
-        each(isarr(items) ? items : [], (v) => {
-            let name = get(v, 'id')
-            if (isestr(name) &amp;&amp; isCaseDup(name)) {
-                namesCaseDup.add(name)
-            }
-        })
-
-        return items
+        return strIds(await funDownload())
     }
 
     //funGetCurrentDef
     let funGetCurrentDef = async() => {
 
         //items, numInvalid
-        let { items, numInvalid } = readDataItems(fdDwCurrent, 'fdDwCurrent')
+        let { items, numInvalid } = readDataItems(fdDwCurrent, 'fdDwCurrent', 'id')
 
         //check
         if (numInvalid > 0) {
@@ -705,11 +610,6 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
     //saveResultItem, 預設funAdd與funModify之寫入: 結果資料夾不存在時建立, 先將fdDwStorage之&lt;id>.json寫入成功, 之後才刪除資料夾內其他項目; 寫入失敗時舊結果不變
     let saveResultItem = (id) => {
-
-        //check, 與較前之項僅大小寫不同者視同不能作檔名: 不分大小寫之檔案系統上兩者之結果資料夾為同一個
-        if (namesCaseDup.has(id)) {
-            throw new Error('invalid id for result folder')
-        }
 
         //fd
         let fd = getFdResultItem(fdResult, id)
@@ -780,7 +680,7 @@ export default WDwdataTweqod
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 23:21:39 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 15:27:25 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -7,7 +7,7 @@ import _ from 'lodash-es'
 import { fdsOf, initFolders, readTree, runRound, rejectOf } from './tools/roundTools.mjs'
 
 
-//規格(sgud/rule/rulebook.md之R-DOC-01): README〈建立時之拒絕訊息〉之表逐列與實際訊息逐字相同, 〈執行中之錯誤訊息〉之表與src內之固定訊息互相一致, 〈用法〉之結果列與實際相同
+//規格(sgud/rule/rulebook.md之R-DOC-01): README〈建立時之拒絕訊息〉之表逐列與實際訊息逐字相同, 〈執行中之錯誤訊息〉之表與src及w-dwdata-builder內之固定訊息互相一致, 〈用法〉之結果列與實際相同
 describe('readme', function() {
 
     let fdRoot = './test/_tmp/readme'
@@ -84,19 +84,28 @@ describe('readme', function() {
         })
     })
 
-    it('test readme: 〈執行中之錯誤訊息〉之表與src內之固定訊息互相一致', function() {
-        let src = _.map(['WDwdataTweqod', 'downloadEqs'], (v) => fs.readFileSync(`./src/${v}.mjs`, 'utf8')).join('\n')
-        //srcMsgs, src程式碼(不含整列註解)內以failed to、invalid id、無法起首之字串; 以name插值者展開為所傳入之各資料夾名
-        let code = _.filter(src.split(/\r?\n/), (v) => !/^\s*(\/\/|\*|\/\*)/.test(v)).join('\n')
-        let raws = _.uniq(_.map([...code.matchAll(/(['`])((?:failed to|invalid id|無法)(?:(?!\1).)*)\1/g)], (m) => m[2]))
+    it('test readme: 〈執行中之錯誤訊息〉之表與src及w-dwdata-builder內之固定訊息互相一致', function() {
+        //codeOf, 資料夾內各檔之程式碼(不含整列註解)
+        let codeOf = (fd) => _.filter(_.map(_.filter(fs.readdirSync(fd), (fn) => fn.endsWith('.mjs')), (fn) => fs.readFileSync(`${fd}/${fn}`, 'utf8')).join('\n').split(/\r?\n/), (v) => !/^\s*(\/\/|\*|\/\*)/.test(v)).join('\n')
+        //srcMsgs, src內以failed to、invalid id、無法起首之字串; 以name插值者展開為所傳入之各資料夾名
+        let raws = _.uniq(_.map([...codeOf('./src').matchAll(/(['`])((?:failed to|invalid id|無法)(?:(?!\1).)*)\1/g)], (m) => m[2]))
         let names = {
-            'failed to list ${name}': ['fdDwAttime', 'fdDwCurrent'], // eslint-disable-line no-template-curly-in-string
-            'failed to read ${name}': ['fdDwAttime', 'fdDwCurrent'], // eslint-disable-line no-template-curly-in-string
             'failed to write data file to ${name}': ['fdDwStorage', 'fdDwAttime'], // eslint-disable-line no-template-curly-in-string
         }
-        let srcMsgs = _.flatMap(raws, (v) => (names[v] ? _.map(names[v], (n) => v.replace(/\$\{name\}/, n)) : [v]))
+        let expand = (v, ns) => (ns ? _.map(ns, (n) => v.replace(/\$\{name\}/, n)) : [v])
+        let srcMsgs = _.flatMap(raws, (v) => expand(v, names[v]))
+        //builderMsgs, 由w-dwdata-builder讀取前次數據與判定主鍵值時拋出者, 其寫法須確實存在於所裝版本
+        let namesBuilder = {
+            'failed to list ${name}': ['fdDwAttime', 'fdDwCurrent'], // eslint-disable-line no-template-curly-in-string
+            'failed to read ${name}': ['fdDwAttime', 'fdDwCurrent'], // eslint-disable-line no-template-curly-in-string
+            'invalid ${name}: must not contain a symbolic link or junction': ['fdDwAttime', 'fdDwCurrent'], // eslint-disable-line no-template-curly-in-string
+            'invalid primary key value: must be a single file or folder name': null,
+        }
+        let codeBuilder = codeOf('./node_modules/w-dwdata-builder/src')
+        assert.strict.deepEqual(_.filter(_.keys(namesBuilder), (v) => !codeBuilder.includes(`\`${v}\``) && !codeBuilder.includes(`'${v}'`)), [])
+        let builderMsgs = _.flatMap(_.keys(namesBuilder), (v) => expand(v, namesBuilder[v]))
         //'failed to create folder'只作為chkFsResult之引數, 由prepFolder改以〈建立時之拒絕訊息〉所列者拋出
-        assert.strict.deepEqual(_.sortBy(msgsOf('### 執行中之錯誤訊息')), _.sortBy(_.without(srcMsgs, 'failed to create folder')))
+        assert.strict.deepEqual(_.sortBy(msgsOf('### 執行中之錯誤訊息')), _.sortBy([..._.without(srcMsgs, 'failed to create folder'), ...builderMsgs]))
     })
 
     it('test readme: 〈用法〉範例之本輪結果與結果檔內容與實際相同', async function() {

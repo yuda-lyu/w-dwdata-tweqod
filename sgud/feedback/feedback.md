@@ -44,3 +44,7 @@
 | 2026-12-29 | 自有套件 | `w-dwdata-tweq`(與本庫同形處) | `#38` 本庫已先定同形處之做法與固定訊息,供比照:讀取數據檔(R-FSE-10)、原子寫入(R-FSE-11)、主鍵值轉字串與合併(R-FSE-12)、僅大小寫不同(R-FSE-13)、檔名規則(R-FSE-05)、資料夾為連結(R-OPT-10)、下載失敗(R-DW-01～05) | 本庫規則帳本 `sgud/rule/rulebook.md`、`sgud/rule/rulebook_download.md` |
 | 2026-12-29 | 全域技能 | `role-coder-for-validate` 之 `references/對拍工具.md` | `#39` 建議增列:對拍須印出各類結果之筆數(新增、變更、刪除、失敗、取消等),任一類為 0 即補情境,否則該路徑之「0 處不同」沒有意義;夾具字典用無原型物件(鍵可能為 `constructor` 等) | 本庫本輪:首版情境 108 輪之刪除筆數為 0 而工具回報 0 處不同,補自訂下載函數之情境後才涵蓋;夾具以一般物件作字典時出現 23 輪假差異 |
 | 2026-12-29 | 全域技能 | `role-coder-for-test` 之 `references/mutation.md` | `#40` 建議增列:變異存活而原因是「另一平台才有作用之防護」時,不逕列等價;先試以替身計次「哪些引數交給底層函數」,使本機亦能擊殺 | 本庫 R-OPT-10 之路徑正規化:結果斷言 8 案與模擬跟進之替身案皆未擊殺,改計次後擊殺 |
+| 2026-12-31 | 自有套件 | `w-data-scheduler`、`w-dwdata-builder`(承接 `#37`) | `#41` 已修:`w-data-scheduler` 1.0.109、`w-dwdata-builder` 1.1.79 之 `error` 事件與 `srLog.error` 已帶整數 `httpStatus`;本庫測試之期望已隨之更新 | 本庫 `test/unit-download.test.mjs` |
+| 2026-12-31 | 自有套件 | `w-dwdata-tweq`(承接 `#38`) | `#42` 已處置:讀取數據檔、檔名規則、僅大小寫不同三項兩庫皆改用 `w-dwdata-builder` 所提供者;下載失敗之訊息與 `code` 兩庫相同。主鍵值轉字串(R-FSE-12)為本庫特有,不需比照 | 兩庫 `src/downloadEqs.mjs`、`w-dwdata-builder` 1.1.79 |
+| 2026-12-31 | 自有套件 | `w-dwdata-tweqod` 之 `getJson` | `#43` 低。非 2xx 時未取消回應本文即拋錯,連線須待本文讀完或被回收才釋放;`w-dwdata-tweq` 同形處先取消本文。本輪範圍外,未改 | `src/downloadEqs.mjs` 之 `getJson` |
+| 2026-12-31 | 自有套件 | `w-dwdata-tweqod` 之 `getJson`(承接 `#43`) | `#44` 採納:下一次更新比照 `w-dwdata-tweq` 先取消回應本文再拋錯;改後兩庫之 `getJson` 內容相同,再評估是否抽為共用函數 | 主控裁定;`w-dwdata-tweq` 之 `src/cancelBody.mjs` |

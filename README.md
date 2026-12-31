@@ -158,13 +158,14 @@ console.log(fs.readFileSync('./_result/114116/114116.json', 'utf8'))
 
 ### 主鍵值
 - `<id>` 與 `<id>.json` 皆須能作為 Windows 之檔名,各作業系統一致:不得含 `/`、`\`、`:`、`<`、`>`、`"`、`|`、`?`、`*` 與控制字元,不得為保留裝置名(如 `CON`、`NUL.txt`),不得以點或空白結尾,`<id>.json` 至多 255 個字元.
-- 同一輪之清單內,與較先處理之項僅大小寫不同者視同不能作檔名,較先者照常.預設之下載函數由清單之末筆往前處理.
-- 不符上列二點之項,預設之處理函數不寫任何檔而列為失敗(`invalid id for result folder`),其他項照常.
+- 同一輪之清單內,與較先處理之項僅大小寫不同者視同不能作檔名,較先者照常.預設之下載函數先列出 `fdDwCurrent` 已有之項,再由清單之末筆往前處理.以逐字元轉小寫後相同者判定,少數檔案系統分得開之名稱(如 `ß` 與 `ẞ`)亦視為相同.
+- 不符上列二點之新增項與變更項每輪列為失敗(`invalid primary key value: must be a single file or folder name`),不寫任何檔,亦不呼叫自給之 `funAdd`、`funModify`,其他項照常.內容與 `fdDwCurrent` 所存相同者為沒有差異,不列為失敗.
+- 刪除項照常呼叫 `funRemove`;預設者對不能作檔名之主鍵值不刪除,列為失敗(`invalid id for result folder`).
 - 數字之主鍵值轉為字串後才比對,事件、結果與各處理函數收到者皆為字串;`fdDwStorage` 與 `fdResult` 內之數據維持原值.
 - 同一輪下載有主鍵值相同之項時,以清單中較前者為準,並由 `srLog.warn` 記一筆(`merge-same-id`).
 
 ### `fdDwCurrent` 內之其他檔案
-只讀取第 1 層之 `<id>.json`;其他檔案與子資料夾略過.內容損毀或主鍵值與檔名不符之 `.json` 檔視為沒有該項(本輪下載有該項時以新增重新處理),並由 `srLog.warn` 記一筆(`read-data-from-current`).兩者於下一次有差異而全部成功之輪自動清除.檔案讀不到(被占用、沒有權限)或夾內有連結時取消本輪.
+只讀取第 1 層之 `<id>.json`;其他檔案與子資料夾略過.內容損毀或主鍵值與檔名不符之 `.json` 檔視為沒有該項(本輪下載有該項時以新增重新處理),並由 `srLog.warn` 記一筆(`read-data-from-current`).兩者於下一次有差異、全部成功而清單內沒有不能作檔名之主鍵值之輪自動清除.檔案讀不到(被占用、沒有權限)或夾內有連結時取消本輪;自給 `funDownload` 者,連結只看第 1 層.自給 `funGetCurrent` 者不讀取此資料夾.
 
 ### 建立時之拒絕訊息
 下列情形 `WDwdataTweqod` 回傳之 Promise 會 reject,不下載;除最後一列外亦不建立任何資料夾.表中以某一鍵名為例,實際訊息為出錯之鍵名.
@@ -185,25 +186,27 @@ console.log(fs.readFileSync('./_result/114116/114116.json', 'utf8'))
 | `invalid fdResult: can not be created or used as a folder` | 資料夾建不起來或不是資料夾;有系統錯誤碼者設於 `code` |
 
 ### 執行中之錯誤訊息
-由 `error` 事件之 `msg` 給出,不含路徑、網址、授權碼與系統原訊息;有代碼者另設於 `code`.
+由 `error` 事件之 `msg` 給出,不含路徑、網址、授權碼與系統原訊息;有代碼者另設於 `code`,取得 HTTP 狀態碼者另設於 `httpStatus`.
 
 | 訊息 | 階段與結果 |
 | --- | --- |
 | `failed to download data: timeout` | 下載逾時 60 秒,`code` 為 `E_TIMEOUT`;取消本輪 |
 | `failed to download data: connection failed` | 連線失敗,`code` 為系統錯誤碼或 `E_NETWORK`;取消本輪 |
-| `failed to download data: unexpected http status` | HTTP 狀態碼非 2xx(如授權碼無效),`code` 為 `E_HTTP`;取消本輪 |
-| `failed to download data: response is not valid json` | 回應不是 JSON;取消本輪 |
-| `無法取得顯著有感地震之earthquake數據` | 回應沒有地震清單;取消本輪 |
-| `無法取得originTime` | 紀錄缺時間;取消本輪 |
-| `無法取得magnitudeType` | 紀錄缺規模種類;取消本輪 |
-| `無法取得magnitudeValue` | 紀錄缺規模;取消本輪 |
-| `無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'` | 紀錄之時間不可解讀;取消本輪 |
+| `failed to download data: unexpected http status` | HTTP 狀態碼非 2xx(如授權碼無效),`code` 為 `E_HTTP`,`httpStatus` 為狀態碼;取消本輪 |
+| `failed to download data: response is not valid json` | 回應不是 JSON,`code` 為 `E_RESPONSE`,`httpStatus` 為狀態碼;取消本輪 |
+| `無法取得顯著有感地震之earthquake數據` | 回應沒有地震清單,`code` 為 `E_RESPONSE`;取消本輪 |
+| `無法取得originTime` | 紀錄缺時間,`code` 為 `E_RESPONSE`;取消本輪 |
+| `無法取得magnitudeType` | 紀錄缺規模種類,`code` 為 `E_RESPONSE`;取消本輪 |
+| `無法取得magnitudeValue` | 紀錄缺規模,或規模不是十進位之有限數字,`code` 為 `E_RESPONSE`;取消本輪 |
+| `無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'` | 紀錄之時間不可解讀,`code` 為 `E_RESPONSE`;取消本輪 |
 | `failed to clean fdDwAttime` | 清空資料夾失敗;取消本輪 |
-| `failed to copy fdDwCurrent to fdDwAttime` | 複製前次數據失敗;取消本輪 |
+| `failed to copy fdDwCurrent to fdDwAttime` | 複製前次數據失敗,如檔案讀不到或夾內有連結;取消本輪 |
 | `failed to list fdDwAttime`、`failed to list fdDwCurrent` | 列舉前次數據失敗;取消本輪 |
 | `failed to read fdDwAttime`、`failed to read fdDwCurrent` | 讀取前次數據失敗;取消本輪 |
+| `invalid fdDwAttime: must not contain a symbolic link or junction`、`invalid fdDwCurrent: must not contain a symbolic link or junction` | 讀取前次數據時,夾內第 1 層有連結;取消本輪 |
 | `failed to write data file to fdDwStorage`、`failed to write data file to fdDwAttime` | 寫入數據檔失敗,既有之檔不變;取消本輪 |
-| `invalid id for result folder` | 主鍵值不符〈主鍵值〉之規則;該項失敗 |
+| `invalid primary key value: must be a single file or folder name` | 新增項或變更項不符〈主鍵值〉之規則;該項失敗 |
+| `invalid id for result folder` | 刪除項之主鍵值不能作檔名,不刪除;或組出之結果資料夾不在 `fdResult` 內;該項失敗 |
 | `failed to create result folder` | 該項失敗 |
 | `failed to copy result file` | 寫入結果檔失敗,舊結果不變;該項失敗 |
 | `failed to clean result folder` | 新結果已寫入而舊檔刪除失敗;該項失敗 |
@@ -211,24 +214,39 @@ console.log(fs.readFileSync('./_result/114116/114116.json', 'utf8'))
 
 ## Breaking changes
 
+### Items with unusable ids are no longer passed to your own functions, and every unusable response has a `code`
+Applies to the release after 1.0.129 (requires `w-dwdata-builder` 1.1.79 or later; its [Breaking changes](https://github.com/yuda-lyu/w-dwdata-builder#breaking-changes) apply to this package as well).
+
+- **Added and changed items whose id cannot be a file name, or differs only in letter case from an item processed before it**: your own `funAdd` and `funModify` are no longer called for them. They are listed in `failed` in every round, and the message, also with the default functions, is `invalid primary key value: must be a single file or folder name`. Before: the message was `invalid id for result folder`, and your own functions were called; the item was listed in `success`, but it was found as added again in every round. Removed items are not concerned: your own `funRemove` is still called, and the default one still reports `invalid id for result folder`.
+- **Unchanged items whose id cannot be a file name** (left in `fdDwCurrent` by an earlier version): while the list of the round has an id of this kind, successful items are applied one by one, and other files in `fdDwCurrent` are not cleared. A data file that your own `funDownload` writes for such an item is not copied to `fdDwCurrent`. Before: both happened after every round in which all items succeeded.
+- **Letter case** is compared character by character, so ids such as `ΑΣ` and `ασ` now count as the same. Before: they were kept apart, because the lower case of a whole word ends with `ς`.
+- **A link directly inside `fdDwCurrent`**, with your own `funDownload` and without `funGetCurrent`: the round is canceled with `invalid fdDwCurrent: must not contain a symbolic link or junction`. Before: your functions were called for all differences in every round, and the update of `fdDwCurrent` failed at the end.
+- **Unusable responses** all have the `code` `E_RESPONSE`: a response that is not JSON (it also has `httpStatus`), a response without an earthquake list, and a record without a required field or with a time that cannot be read. Before: these errors had no `code`.
+- **`httpStatus`** of a failed download is in the `error` event, next to `code`. Before: only the `code` was in the event.
+- **A list with one record that is empty (`{}` or `null`)** is reported with the message of the first missing field, `無法取得originTime`, as in a longer list. Before: `無法取得顯著有感地震之earthquake數據`.
+- **`MagnitudeValue`** must be a finite decimal number (a numeric string is accepted). Values such as `Infinity` or `0x10` cancel the round with `無法取得magnitudeValue`. Before: they were accepted.
+- **Optional fields that are `null`** in the response are empty strings. Before: `description` and `location` were `null`. A stored item of this kind is reported as modified once after the upgrade.
+- **`timeToleranceRemove` greater than 0**, with your own `funRemove`: a removed item whose id cannot be a file name is removed in the same round and listed in `success.remove`, with one `warn` event. Before: it was listed in `failed` with `failed to update task state` in every round.
+- **Migration**: if you compare messages or whole events, accept the new message, `E_RESPONSE` and `httpStatus`; use ids that are valid Windows file names and do not differ only in letter case; remove links from `fdDwCurrent`.
+
 ### Damaged data files no longer stop every round, download failures are reported, and the old record format is no longer read
 Applies to the release after 1.0.128 (requires `w-dwdata-builder` 1.1.78 or later).
 
 - **Round result**: the object received by the `end` listeners has the additional field `compare`, `{ numRemove, numAdd, numModify, numSame }`. It is `null` when the round ended before the comparison was complete.
 - **Old record format**: only `records.Earthquake` and the field names used by the CWA since 2023-01-03 (`EarthquakeInfo` and so on) are read. A response that only has `records.earthquake`, and a record that only has `earthquakeInfo`, cancel the round with the fixed messages listed in 〈執行中之錯誤訊息〉. Before: the time and the magnitude of an old record were read, while its other fields became empty strings.
 - **`records.Earthquake` that is not an array** cancels the round with `無法取得顯著有感地震之earthquake數據`. Before: the round was canceled with an unrelated message.
-- **Failed downloads**: the default download rejects with a fixed message and a `code` (`E_TIMEOUT`, `E_HTTP`, `E_NETWORK` or a system error code), and `fdDwAttime` is cleared only after the download has succeeded. Before: the round was canceled with an unrelated message, after `fdDwAttime` had been cleared. `msgCancel` is still `error at proc-callfun-download`.
+- **Failed downloads**: the default download rejects with a fixed message and a `code` (`E_TIMEOUT`, `E_HTTP`, `E_NETWORK` or a system error code), and `fdDwAttime` is cleared only after the download has succeeded. A response that is not JSON or has no usable content has a `code` only since a later release, see above. Before: the round was canceled with an unrelated message, after `fdDwAttime` had been cleared. `msgCancel` is still `error at proc-callfun-download`.
 - **Messages for missing fields** no longer contain the value: `無法取得originTime`, `無法取得magnitudeType`, `無法取得magnitudeValue`. Before: the value followed in brackets.
 - **Console output**: the default download prints nothing. Before: the whole response or the whole record was printed when a field was missing, also with `useShowLog: false`.
 - **`token`**: whitespace and a byte order mark around it are removed, and it is encoded before it is put into the address. Nothing changes for a token of letters, digits and hyphens.
 - **Item ids that cannot be a file name**: the rules of Windows are now used on every system, and also cover reserved device names (`CON`, `CON.1`), names that end with a dot or a space, and `<id>.json` longer than 255 characters. The default `funAdd`, `funModify` and `funRemove` report such an item as failed with `invalid id for result folder` and touch no file, and the other items are processed. Before: on other systems most of these ids were accepted, `CON.1` was reported as successful although its data file was not moved to `fdDwCurrent`, a name that was too long canceled the round, and `funRemove` still deleted folders with reserved names.
 - **Ids that differ only in letter case** within one round: the item processed first is kept, and the default `funAdd` and `funModify` report the others as failed with `invalid id for result folder`. Before: on file systems that ignore letter case they overwrote each other in every round.
 - **Numeric ids** are changed to strings before the comparison. The functions `funAdd`, `funModify` and `funRemove`, the events, and the ids in the round result get strings, also when your own `funDownload` or `funGetCurrent` returns numbers. Before: they received the numbers, and a list with a number and one with a string of the same digits canceled the round. The data in `fdDwStorage` and `fdResult` is unchanged.
-- **Other files in `fdDwCurrent`**: files that are not named `<id>.json` and subfolders are skipped. A `.json` file whose content is damaged or whose id does not match its name counts as missing, and one record is passed to `srLog.warn` (`read-data-from-current`). A byte order mark is accepted. Before: every file was read as a data file, and a subfolder or a file with other content canceled every round. A file that cannot be read (in use, no permission) still cancels the round, now with `failed to read fdDwAttime` or `failed to read fdDwCurrent`; a folder that cannot be listed cancels it with `failed to list fdDwAttime` or `failed to list fdDwCurrent` and the `code` (before: `operation failed (code <code>)`).
+- **Other files in `fdDwCurrent`**: files that are not named `<id>.json` and subfolders are skipped. A `.json` file whose content is damaged or whose id does not match its name counts as missing, and one record is passed to `srLog.warn` (`read-data-from-current`). A byte order mark is accepted. Before: every file was read as a data file, and a subfolder or a file with other content canceled every round. A file that cannot be read (in use, no permission) and a folder that cannot be listed still cancel the round. The default `funDownload` copies the folder first, so the message is usually `failed to copy fdDwCurrent to fdDwAttime`. It is `failed to read <key>` or `failed to list <key>` (`fdDwAttime` or `fdDwCurrent`) when the copy has succeeded, and with your own `funDownload`. The `code` is set (before: `operation failed (code <code>)` for a folder that cannot be listed).
 - **`fdDwAttime` or `fdDwCurrent` that is a symbolic link or a junction**: `WDwdataTweqod` rejects with `invalid <key>: must not be a symbolic link or junction`, and no folder is created. Before: it was accepted, and every round was canceled.
 - **Writing `fdDwStorage` and `fdDwAttime`**: the default `funDownload` writes a temporary file and renames it, so a failed write no longer damages the existing file; the messages are `failed to write data file to fdDwStorage` and `failed to write data file to fdDwAttime`. A file in `fdDwStorage` that is a hard link to another file is replaced, and the other file is no longer changed. Before: the file was overwritten in place, and the message contained the path.
 - **From `w-dwdata-builder`**: the data file of an item whose id cannot be a Windows file name is not moved to `fdDwCurrent` on any system, and thenables returned by its options `funAfterStart` and `funBeforeEnd` are always awaited (`WDwdataTweqod` does not have these two options).
-- **Migration**: allow the extra `compare` field if you compare whole result objects; accept string ids in your own functions; use ids that are valid Windows file names and do not differ only in letter case, and delete by hand result folders of other names that were left by earlier versions; use real folders for `fdDwAttime` and `fdDwCurrent`; convert stored responses in the old format before passing them on.
+- **Migration**: allow the extra `compare` field if you compare whole result objects; accept string ids in your own functions; use ids that are valid Windows file names and do not differ only in letter case; for every other id that was left by earlier versions, delete by hand both the data file `<id>.json` in `fdDwCurrent` and the result folder `fdResult/<id>` (as long as the data file is there, the item stays in the list, and an id that differs from it only in letter case fails in every round; the file in `fdDwStorage` has no such effect); use real folders for `fdDwAttime` and `fdDwCurrent`; convert stored responses in the old format before passing them on.
 
 ### More failures carry a `code`, and a location that cannot be read is no longer treated as usable or missing
 Applies to the release after 1.0.126 (requires `wsemi` 1.9.128 or later). Except where stated below, the messages are unchanged.
@@ -288,7 +306,7 @@ Applies to the release after 1.0.97 (requires `wsemi` 1.9.86 and `w-dwdata-build
 - **Task state folders** (from `w-data-scheduler` 1.0.80): if `fdTaskCpActualSrc` or `fdTaskCpSrc` cannot be used as a folder (for example, a file is at that path), creating the downloader fails: the promise returned by `WDwdataTweqod` rejects with `invalid fdTaskCpActualSrc: can not be created or used as a folder` or `invalid fdTaskCpSrc: can not be created or used as a folder`, no event object is returned and nothing is downloaded. Before: items were processed and reported as successful although the task state was not written.
 - **Task record files**: if the record file `fpHash.json` in a task state folder is not a JSON object or cannot be written, each item that needs it is listed in `failed` with `failed to update task state` after its function has run, in every round until the file is fixed. Before: such errors were ignored.
 - **Smaller differences**:
-  - When `fdResult/<id>` is a junction whose target is missing, is a file, or is the junction itself, the error `failed to create result folder` no longer has a `code`.
+  - When `fdResult/<id>` is a junction whose target is missing, is a file, or is the junction itself, the error `failed to create result folder` no longer has a `code` (since the release after 1.0.126 it has the `code` `ENOTDIR`).
   - When a data file in `fdDwCurrent` is a hard link to another file, updating that item no longer changes the other file.
   - A folder option containing a NUL character is now rejected by the item checks: for `fdDwStorage`, the items are reported as failed instead of the round being canceled; for `fdResult`, they are reported with `invalid id for result folder`.
   - With `timeToleranceRemove` greater than 0, an item whose `id` cannot be a file name is listed in `failed` with `failed to update task state` even when a custom `funAdd` or `funRemove` succeeds.

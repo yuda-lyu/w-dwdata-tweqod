@@ -5,8 +5,8 @@
 ## 1. wsemi 列舉函數之第 2 參數遷移(R-WS-01、R-WS-02)
 
 - R-WS-01、R-WS-02 已做(依賴版本見第 5 節)。
-- 站點全集:`src` 共 1 處(`src/WDwdataTweqod.mjs` 之 `getListResult`,`fsTreeFolder(…, { levelLimit: 1 })`),由 `readDataItems` 用於列舉 `fdDwAttime`(預設 `funDownload`)與 `fdDwCurrent`(預設 `funGetCurrent`);取得空清單時複核該夾確實沒有項目(R-FSE-09)。README 與根目錄範例無列舉呼叫。
-- 層數語意案為 `test/unit-levelLimit.test.mjs`;省略第 2 參數或改 `{ levelLimit: 2 }` 之變異使該案轉紅。
+- 站點全集:`src`、README 與根目錄範例皆無列舉呼叫。`fdDwAttime`(預設 `funDownload`)與 `fdDwCurrent`(預設 `funGetCurrent`)之數據檔由 `w-dwdata-builder` 之 `readDataItems` 列舉與讀取(晚於 1.0.129)。
+- 層數語意案為 `test/unit-levelLimit.test.mjs`,釘住所依賴之行為。
 - 第 1 層之子資料夾與非 `.json` 檔案略過,無效之數據檔視為沒有該項(R-FSE-10,晚於 1.0.128)。
 
 ## 2. 逐項處理失敗與下輪重試(R-ERR-01～03)
@@ -16,12 +16,12 @@
 
 ## 3. 預設處理函數之檔案錯誤、數據檔與主鍵值(R-FSE-01～13)
 
-- R-FSE-01～13 已做;對外行為改變見 README〈Breaking changes〉。名稱、包含關係、實體資料夾與 `{ error }` 轉拋錯之判定用 `wsemi`(本庫不另寫);本庫保留之 `getEntryResult`、`getNoEntryResult`(R-FSE-03、04)與 `getListResult`(R-FSE-09)理由見各條。
+- R-FSE-01～13 已做;對外行為改變見 README〈Breaking changes〉。名稱、包含關係、實體資料夾與 `{ error }` 轉拋錯之判定用 `wsemi`(本庫不另寫);主鍵值能否作檔名、僅大小寫不同與數據檔之讀取用 `w-dwdata-builder` 之 `isIdName`、`genIsCaseDup`、`readDataItems`(晚於 1.0.129)。本庫保留之 `getEntryResult`、`getNoEntryResult`(R-FSE-03、04)理由見各條。
 - 建構期資料夾建不起來或不是資料夾即 reject(R-OPT-05,見第 6 節;任務狀態 2 夾亦同,R-FSE-08)。建構當下 `lstat` 遭拒亦 reject 並帶系統錯誤碼(晚於 1.0.126;暫時性之拒絕亦同,由使用端再建構);建構之後才遭拒者,`fdDwStorage`、`fdResult` 該輪成功,`fdDwAttime`、`fdDwCurrent` 該輪取消(皆由 `test/unit-fsError.test.mjs` 釘住)。
 - 輪末建構器以 `wsemi` 之 `fsSyncFolder` 把 `fdDwAttime` 同步至 `fdDwCurrent`:讀不到即失敗,`fdDwCurrent` 不被清空(現行依賴版實測;`unit-fsError` 之逐次 `lstat` 遭拒掃描案釘住前次紀錄仍在);該輪各項仍列成功,失敗由建構器於收尾階段回報,下輪重新比對。
 - 數據檔讀不到(占用、沒有權限)、列舉不到皆取消本輪,訊息固定並帶錯誤碼;內容無效者視為沒有該項並以 `srLog.warn` 記一筆(R-FSE-10)。沒有差異之輪不同步,無效數據檔與其他項目留在 `fdDwCurrent`,每輪仍記一筆,至有差異而全部成功之輪清除。
-- `fdDwCurrent` 內有連結者每輪取消,須由使用端移除(複製不跟進連結;README 已載)。`fdDwCurrent`、`fdDwAttime` 本身為連結者建構期即拒絕(R-OPT-10)。
-- 不能作 Windows 檔名之主鍵值(含保留裝置名、尾端點與空白、檔名逾 255 字元)之新增、變更、刪除,與僅大小寫不同之較後者之新增、變更,每輪列 `failed`,各平台一致(R-FSE-05、R-FSE-13)。較舊版本以此類名稱建立之結果夾須由使用端自行刪除。
+- `fdDwCurrent` 第 1 層有連結者每輪取消(自給 `funDownload` 者亦同,晚於 1.0.129),須由使用端移除(複製不跟進連結;README 已載)。`fdDwCurrent`、`fdDwAttime` 本身為連結者建構期即拒絕(R-OPT-10)。
+- 不能作 Windows 檔名之主鍵值(含保留裝置名、尾端點與空白、檔名逾 255 字元)之新增、變更,與僅大小寫不同之較後者之新增、變更,由 `w-dwdata-builder` 判失敗而不呼叫 `funAdd`、`funModify`(自給者亦同,晚於 1.0.129);刪除照常呼叫 `funRemove`,預設者以本庫之固定訊息失敗。皆每輪列 `failed`,各平台一致(R-FSE-05、R-FSE-13);清單含不能作檔名者之輪不完全同步,`fdDwCurrent` 內之其他檔案不清除。較舊版本以此類名稱建立之結果夾須由使用端自行刪除。
 - 限制:無法判定之確認只及於判定當下;判定之後(寫入、清除途中)才變成讀不到或被換成連結者,依其後各步之錯誤處理。`funRemove` 於拒讀只打到 `wsemi` 內部判定(只發生一次,或判定為資料夾之後才在 `fsDeleteFolder` 內開始)者,列 `failed`、結果保留並帶系統錯誤碼(晚於 1.0.126)。於以「待刪除」語意刪除之舊版 Windows,`funRemove` 刪後確認可能讀到錯誤而該輪列 `failed`、下輪成功(本機 Windows 11 以持有資料夾與檔案 handle 實測,刪後立即回 `ENOENT`;舊版未測)。
 - 任務紀錄檔 `fpHash.json` 內容非 JSON 物件或無法寫入時,需要它之各項於處理函數執行後列 `failed`(`failed to update task state`),每輪如此直到修復(依賴行為;README〈Breaking changes〉已載,本庫無專案測試)。
 - README 範例以 `.catch` 只印出錯誤後續用回傳值,建構被 reject 時該寫法會再拋 `TypeError`(既有寫法,未改)。
@@ -40,16 +40,16 @@
 
 ## 5. 依賴與測試
 
-- 依賴:`w-dwdata-builder` ^1.1.78、`wsemi` ^1.9.129;`w-package-tools` ^1.1.42(devDependencies)。
-- 測試期望依 `wsemi` 1.9.128 之行為寫定(錯誤帶 `code`、讀不到即失敗);以較舊之 `wsemi` 執行時 `unit-fsError`、`unit-opt` 之相應案為紅。
-- 測試:`npm test`(13 檔 765 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔磁碟代號相對路徑、掛載點型目錄連結、junction 之資料夾關係〕於其他平台略過,名稱規則之平台一致另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(平行約 1 分鐘);本套件無 e2e。呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(規則帳本 R-TEST-01),一輪之夾具與執行輔助共用 `test/tools/roundTools.mjs`。
+- 依賴:`w-dwdata-builder` ^1.1.79、`wsemi` ^1.9.132;`w-package-tools` ^1.1.49(devDependencies)。
+- 測試期望依 `wsemi` 1.9.128 以上(錯誤帶 `code`、讀不到即失敗)、`w-dwdata-builder` 1.1.79(主鍵值之判定)、`w-data-scheduler` 1.0.109(`error` 事件帶 `httpStatus`)之行為寫定;以較舊者執行時相應案為紅。
+- 測試:`npm test`(13 檔 777 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔磁碟代號相對路徑、掛載點型目錄連結、junction 之資料夾關係〕於其他平台略過,名稱規則之平台一致另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(平行約 1 分鐘);本套件無 e2e。呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(規則帳本 R-TEST-01),一輪之夾具與執行輔助共用 `test/tools/roundTools.mjs`。
 - 測試期望已隨 `w-data-scheduler` 新版更新:晚於 1.0.104 之版本其 `error` 事件帶原錯誤之 `code`,期望值依造成該失敗之系統錯誤碼寫明(無代碼者不得有此欄);以 1.0.104 執行時 `unit-fsError` 12 案為紅。
 - 回饋與提案見 `sgud/feedback/feedback.md`。
-- 最近一輪(2026-12-29,to1796,晚於 1.0.128):四件外部審查之發現逐條重現後處置,新增 R-FSE-10～13、R-OPT-10、R-DW-01～05、R-DOC-01,改寫 R-WS-01、R-FSE-02、05、08、09;新增測試 `unit-current`、`unit-id`、`unit-readme`,重寫 `unit-download`、`unit-levelLimit`。有效輸入之結果不變,以新舊對拍確認。
+- 最近一輪(2026-12-31,tq1984,晚於 1.0.129):數據檔之讀取與主鍵值判定換用 `w-dwdata-builder` 1.1.79 所提供者,刪除本庫自寫之同義函數;回應內容不合之各種失敗一律帶 `E_RESPONSE`;六件外部審查之發現處理完畢(改程式三件、改文件三件)。本身為連結之檢查與資料夾之建立仍由本庫為之(先於建構器執行)。主鍵值合格之輸入以新舊多輪對拍確認結果不變(刻意改變者除外)。
 
 ## 6. 選項檢測、資料夾關係、下載逾時、下載清單
 
 - R-OPT-01～10、R-DW-01～05 已做(R-OPT-10、R-DW-01～05 晚於 1.0.128;R-OPT-06 併入 R-DW)。對外行為改變見 README〈Breaking changes〉。
 - 建到第 N 個資料夾失敗時,先前已建者保留。
-- 下載失敗一律取消本輪並發固定訊息之錯誤事件,七個資料夾之內容不變;`error` 事件帶 `code` 而不帶 `httpStatus`(建構器與排程器只轉交 `code`),狀態碼只能由直接接錯誤者取得。
+- 下載失敗一律取消本輪並發固定訊息之錯誤事件,七個資料夾之內容不變;`error` 事件與 `srLog.error` 帶 `code`,有 HTTP 回應者另帶 `httpStatus`(由依賴轉交)。回應不是 JSON、沒有地震清單、紀錄缺必要欄位或時間不可解讀者,`code` 皆為 `E_RESPONSE`(晚於 1.0.129)。
 - 依賴行為(本庫不改):`w-data-scheduler` 1.0.104 對清單中缺少之項立即呼叫 `funRemove`,`timeToleranceRemove` 只延後任務狀態之刪除,不保留 `fdResult` 之結果(R-OPT-09;JSDoc 與 README 已載)。

@@ -11,9 +11,9 @@ import WDwdataTweqod from '../src/WDwdataTweqod.mjs'
 
 
 //規格(sgud/rule/rulebook.md〈下載〉):
-//R-DW-01: 下載之fetch帶AbortSignal.timeout(60000), 涵蓋回應本文之讀取; 下載失敗(逾時、連線失敗、非2xx、內容不是JSON)一律reject固定訊息之錯誤, 另設code或httpStatus, 不帶網址、原錯誤與其訊息
+//R-DW-01: 下載之fetch帶AbortSignal.timeout(60000), 涵蓋回應本文之讀取; 下載失敗(逾時、連線失敗、非2xx)與回應內容不合(不是JSON、沒有地震清單、紀錄缺必要欄位、時間不可解讀)一律reject固定訊息之錯誤並設code, 有HTTP回應而未讀得JSON者另設httpStatus, 不帶網址、原錯誤與其訊息; 回應內容不合者之code為E_RESPONSE
 //R-DW-02: 授權碼去除前後空白與檔首標記後編碼, 只由英數與'-'組成者網址不變; 授權碼不得出現於錯誤、事件、紀錄與console
-//R-DW-03: 只讀records.Earthquake(2023-01-03起之格式), 不是有資料之陣列者拋固定訊息; 規模、深度、經緯度之0為有效值; 舊格式不支援
+//R-DW-03: 只讀records.Earthquake(2023-01-03起之格式), 不是陣列或為空陣列者拋固定訊息; 規模須為有限之十進位數字, 規模、深度、經緯度之0為有效值; 選填欄位未給或為null者為空字串; 舊格式不支援
 //R-DW-04: 先下載成功才清空fdDwAttime, 下載失敗時本輪取消而各資料夾不變
 //R-DW-05: 下載模組不輸出至console; useShowLog為false時本套件與各層皆不輸出
 //本檔以本機夾具伺服器(listen(0))代替氣象署: 全域fetch替身只接受官方網域之網址並轉送至本機(連同init, 含signal), AbortSignal.timeout替身記錄要求之毫秒數而以短時間計時, 正式碼之60000不改
@@ -223,11 +223,11 @@ describe('download', function() {
         ['截斷之JSON', 200, bodyOf([getRec()]).slice(0, 30)],
         ['無本文之204', 204, ''],
     ], ([name, s, b]) => {
-        it(`test download: 回應內容為${name}時reject固定訊息並帶httpStatus`, async function() {
+        it(`test download: 回應內容為${name}時reject固定訊息, code為E_RESPONSE並帶httpStatus`, async function() {
             status = s
             bodyNow = b
             let r = await rejectOf(downloadEqs(TOKEN))
-            assert.strict.deepEqual(r, { msg: 'failed to download data: response is not valid json', isErr: true, cause: undefined, props: { httpStatus: s } })
+            assert.strict.deepEqual(r, { msg: 'failed to download data: response is not valid json', isErr: true, cause: undefined, props: { code: 'E_RESPONSE', httpStatus: s } })
         })
     })
 
@@ -269,31 +269,53 @@ describe('download', function() {
         ['回應為陣列', [getRec()]],
         ['舊格式之records.earthquake', { records: { earthquake: [{ earthquakeNo: 114101, earthquakeInfo: { originTime: '2025-06-15 05:07:13', magnitude: { magnitudeType: 'ML', magnitudeValue: 5.1 } } }] } }],
     ], ([name, o]) => {
-        it(`test download: ${name}時拋固定訊息之錯誤`, async function() {
+        it(`test download: ${name}時拋固定訊息之錯誤且code為E_RESPONSE`, async function() {
             bodyNow = JSON.stringify(o)
             let r = await rejectOf(downloadEqs(TOKEN))
-            assert.strict.deepEqual(r, { msg: '無法取得顯著有感地震之earthquake數據', isErr: true, cause: undefined, props: {} })
+            assert.strict.deepEqual(r, { msg: '無法取得顯著有感地震之earthquake數據', isErr: true, cause: undefined, props: { code: 'E_RESPONSE' } })
+        })
+    })
+
+    //清單有項目而該項目沒有任何欄位: 為紀錄缺必要欄位, 不是沒有地震清單
+    _.each([
+        ['只有一筆空物件', [{}]],
+        ['只有一筆null', [null]],
+        ['全部為空物件或null', [null, {}]],
+        ['有效紀錄之後為空物件', [getRec(), {}]],
+    ], ([name, eqs]) => {
+        it(`test download: 地震清單${name}時以紀錄缺必要欄位報錯`, async function() {
+            bodyNow = bodyOf(eqs)
+            let r = await rejectOf(downloadEqs(TOKEN))
+            assert.strict.deepEqual(r, { msg: '無法取得originTime', isErr: true, cause: undefined, props: { code: 'E_RESPONSE' } })
         })
     })
 
     _.each([
-        ['EarthquakeInfo.OriginTime', '無法取得originTime', [undefined, null, '', 1750000000]],
-        ['EarthquakeInfo.EarthquakeMagnitude.MagnitudeType', '無法取得magnitudeType', [undefined, null, '', 1]],
-        ['EarthquakeInfo.EarthquakeMagnitude.MagnitudeValue', '無法取得magnitudeValue', [undefined, null, '', 'bad', [], {}]],
-    ], ([key, msg, vs]) => {
-        it(`test download: 紀錄之${key}缺漏或種類不符時拋固定訊息之錯誤, 不回顯其值`, async function() {
+        ['EarthquakeInfo.OriginTime', '缺漏或不是字串', '無法取得originTime', [undefined, null, '', 1750000000]],
+        ['EarthquakeInfo.EarthquakeMagnitude.MagnitudeType', '缺漏或不是字串', '無法取得magnitudeType', [undefined, null, '', 1]],
+        ['EarthquakeInfo.EarthquakeMagnitude.MagnitudeValue', '缺漏或不是十進位之有限數字', '無法取得magnitudeValue', [undefined, null, '', ' ', 'bad', 'Infinity', '-Infinity', 'NaN', '0x10', '0b11', '1e400', [], {}, true]],
+        ['EarthquakeInfo.OriginTime', '不能解讀為時間', `無法解析originTime, 須為臺灣時間'YYYY-MM-DD HH:mm:ss'`, ['abc', '2025-02-30 05:07:13', '2025-06-15']],
+    ], ([key, name, msg, vs]) => {
+        it(`test download: 紀錄之${key}${name}時拋固定訊息之錯誤且code為E_RESPONSE, 不回顯其值`, async function() {
             for (let v of vs) {
                 bodyNow = bodyOf([getRec(), getRec({ [key]: v })])
                 let r = await rejectOf(downloadEqs(TOKEN))
-                assert.strict.deepEqual(r, { msg, isErr: true, cause: undefined, props: {} }, util.inspect(v))
+                assert.strict.deepEqual(r, { msg, isErr: true, cause: undefined, props: { code: 'E_RESPONSE' } }, util.inspect(v))
             }
         })
+    })
+
+    it('test download: 規模於JSON內為超出範圍之數字(讀為Infinity)時視為缺規模', async function() {
+        bodyNow = bodyOf([getRec({ 'EarthquakeInfo.EarthquakeMagnitude.MagnitudeValue': '@@' })]).replace('"@@"', '1e400')
+        assert.strict.equal(JSON.parse(bodyNow).records.Earthquake[0].EarthquakeInfo.EarthquakeMagnitude.MagnitudeValue, Infinity)
+        let r = await rejectOf(downloadEqs(TOKEN))
+        assert.strict.deepEqual(r, { msg: '無法取得magnitudeValue', isErr: true, cause: undefined, props: { code: 'E_RESPONSE' } })
     })
 
     it('test download: 只有舊格式欄位之紀錄視為缺必要欄位', async function() {
         bodyNow = bodyOf([{ EarthquakeNo: 114101, earthquakeInfo: { originTime: '2025-06-15 05:07:13', magnitude: { magnitudeType: 'ML', magnitudeValue: 5.1 } } }])
         let r = await rejectOf(downloadEqs(TOKEN))
-        assert.strict.deepEqual(r, { msg: '無法取得originTime', isErr: true, cause: undefined, props: {} })
+        assert.strict.deepEqual(r, { msg: '無法取得originTime', isErr: true, cause: undefined, props: { code: 'E_RESPONSE' } })
     })
 
     _.each([
@@ -320,11 +342,14 @@ describe('download', function() {
         ['EarthquakeInfo.Epicenter.EpicenterLongitude', 'longitude'],
         ['EarthquakeInfo.Epicenter.EpicenterLatitude', 'latitude'],
     ], ([key, field]) => {
-        it(`test download: 來源缺${key}時${field}為空字串, 其餘欄位不受影響`, async function() {
-            let [ok] = await downloadEqs(TOKEN, { keepAllData: false })
-            bodyNow = bodyOf([getRec({ [key]: undefined })])
-            let [r] = await downloadEqs(TOKEN, { keepAllData: false })
-            assert.strict.deepEqual(r, { ...ok, [field]: '', ...(field === 'id' ? { number: '' } : {}) })
+        _.each([['未給', undefined], ['為null', null]], ([name, v]) => {
+            it(`test download: 來源之${key}${name}時${field}為空字串, 其餘欄位不受影響`, async function() {
+                let [ok] = await downloadEqs(TOKEN, { keepAllData: false })
+                assert.strict.notEqual(ok[field], '') //對照: 有值時不是空字串
+                bodyNow = bodyOf([getRec({ [key]: v })])
+                let [r] = await downloadEqs(TOKEN, { keepAllData: false })
+                assert.strict.deepEqual(r, { ...ok, [field]: '', ...(field === 'id' ? { number: '' } : {}) })
+            })
         })
     })
 
@@ -359,9 +384,10 @@ describe('download', function() {
     _.each([
         { name: '對端不回應', m: 'silent', code: 'E_TIMEOUT', msg: 'failed to download data: timeout' },
         { name: '連線被拒', m: 'refused', code: 'ECONNREFUSED', msg: 'failed to download data: connection failed' },
-        { name: 'HTTP狀態碼為401', s: 401, code: 'E_HTTP', msg: 'failed to download data: unexpected http status' },
-        { name: '回應不是JSON', b: '<html></html>', code: undefined, msg: 'failed to download data: response is not valid json' },
-        { name: '回應沒有地震清單', b: '{"records":{}}', code: undefined, msg: '無法取得顯著有感地震之earthquake數據' },
+        { name: 'HTTP狀態碼為401', s: 401, code: 'E_HTTP', httpStatus: 401, msg: 'failed to download data: unexpected http status' },
+        { name: '回應不是JSON', b: '<html></html>', code: 'E_RESPONSE', httpStatus: 200, msg: 'failed to download data: response is not valid json' },
+        { name: '回應沒有地震清單', b: '{"records":{}}', code: 'E_RESPONSE', msg: '無法取得顯著有感地震之earthquake數據' },
+        { name: '紀錄缺規模', b: bodyOf([getRec({ 'EarthquakeInfo.EarthquakeMagnitude.MagnitudeValue': null })]), code: 'E_RESPONSE', msg: '無法取得magnitudeValue' },
     ], (c, i) => {
         it(`test download: ${c.name}時本輪取消而結束, 錯誤事件為固定訊息, 各資料夾不變, 事件、紀錄與console不含授權碼與網址`, async function() {
             let fds = fdsOf(`fail-${i}`)
@@ -376,8 +402,8 @@ describe('download', function() {
 
             let r = await capture(fds)
             assert.strict.deepEqual(r.res, { success: { add: [], modify: [], remove: [] }, failed: [], msgCancel: 'error at proc-callfun-download', compare: null })
-            let errs = _.map(_.filter(r.evs, (v) => v.type === 'error'), (v) => [v.event, v.msg, v.code])
-            assert.strict.deepEqual(errs, [['proc-callfun-download', c.msg, c.code]])
+            let errs = _.map(_.filter(r.evs, (v) => v.type === 'error'), (v) => [v.event, v.msg, v.code, v.httpStatus])
+            assert.strict.deepEqual(errs, [['proc-callfun-download', c.msg, c.code, c.httpStatus]])
             assert.strict.deepEqual(msAsked, [60000])
             _.each(['fdDwAttime', 'fdDwCurrent', 'fdDwStorage', 'fdResult'], (k) => {
                 assert.strict.deepEqual(fs.readdirSync(fds[k]), ['1.json'], k)
