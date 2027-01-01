@@ -36,6 +36,7 @@ describe('download', function() {
     let msAsked = []
     let urls = []
     let msInject = SHORT
+    let onClose = () => {}
 
     //getRec, 來源紀錄, 以kp覆寫指定路徑之值, 值為undefined者刪除該欄
     let getRec = (kp = {}) => {
@@ -113,8 +114,14 @@ describe('download', function() {
             }
             else if (mode === 'cut-body') {
                 //宣告之長度大於實際送出者, 送出一部分後切斷連線
-                res.writeHead(200, { 'content-type': 'application/json', 'content-length': bodyNow.length })
+                res.writeHead(status, { 'content-type': 'application/json', 'content-length': bodyNow.length })
                 res.write(bodyNow.slice(0, 5), () => setTimeout(() => res.destroy(), 50))
+            }
+            else if (mode === 'open-body') {
+                //先送出標頭與一部分本文而不結束, 記錄連線何時由對端關閉
+                res.on('close', () => onClose())
+                res.writeHead(status, { 'content-type': 'application/json' })
+                res.write(bodyNow.slice(0, 5))
             }
             else if (mode === 'silent') {
                 //不回應
@@ -162,6 +169,7 @@ describe('download', function() {
         msAsked = []
         urls = []
         msInject = 5000
+        onClose = () => {}
         _.each([...timers], (t) => clearTimeout(t))
         timers.clear()
     })
@@ -173,13 +181,13 @@ describe('download', function() {
         assert.strict.deepEqual(_.map(r, 'id'), ['114101'])
     })
 
-    _.each([['回應標頭逾時未到', 'slow-headers'], ['回應本文讀取逾時', 'slow-body']], ([name, m]) => {
-        it(`test download: ${name}時reject固定訊息且code為E_TIMEOUT`, async function() {
+    _.each([['回應標頭逾時未到', 'slow-headers', {}], ['回應本文讀取逾時', 'slow-body', { httpStatus: 200 }]], ([name, m, kp]) => {
+        it(`test download: ${name}時reject固定訊息且code為E_TIMEOUT, 已收到狀態碼者帶httpStatus`, async function() {
             mode = m
             msInject = SHORT
             let t0 = Date.now()
             let r = await rejectOf(downloadEqs(TOKEN))
-            assert.strict.deepEqual(r, { msg: 'failed to download data: timeout', isErr: true, cause: undefined, props: { code: 'E_TIMEOUT' } })
+            assert.strict.deepEqual(r, { msg: 'failed to download data: timeout', isErr: true, cause: undefined, props: { code: 'E_TIMEOUT', ...kp } })
             assert.ok(Date.now() - t0 < LONG - 1000, '須由逾時中止, 不等伺服器回應')
         })
     })
@@ -190,11 +198,84 @@ describe('download', function() {
         assert.strict.deepEqual(r, { msg: 'failed to download data: connection failed', isErr: true, cause: undefined, props: { code: 'ECONNREFUSED' } })
     })
 
-    it('test download: 回應本文傳到一半斷線時reject固定訊息, 有code而不帶原錯誤', async function() {
-        mode = 'cut-body'
+    _.each([200, 206], (s) => {
+        it(`test download: 狀態碼${s}之回應本文傳到一半斷線時reject固定訊息, 有code與httpStatus而不帶原錯誤`, async function() {
+            mode = 'cut-body'
+            status = s
+            let r = await rejectOf(downloadEqs(TOKEN))
+            assert.strict.deepEqual([r.msg, r.isErr, r.cause, _.omit(r.props, 'code')], ['failed to download data: connection failed', true, undefined, { httpStatus: s }])
+            assert.strict.match(r.props.code, /^[A-Z][A-Z0-9_]+$/)
+        })
+    })
+
+    it('test download: 讀取本文失敗而原錯誤沒有代碼時, code為E_NETWORK並帶httpStatus', async function() {
+        let m = mock.method(globalThis, 'fetch', async() => ({ ok: true, status: 203, json: () => Promise.reject(new TypeError(`terminated ${TOKEN}`)) }))
+        let r
+        try {
+            r = await rejectOf(downloadEqs(TOKEN))
+        }
+        finally {
+            m.mock.restore()
+        }
+        assert.strict.deepEqual(r, { msg: 'failed to download data: connection failed', isErr: true, cause: undefined, props: { code: 'E_NETWORK', httpStatus: 203 } })
+    })
+
+    it('test download: HTTP狀態碼非2xx而對端未結束本文時, 取消不讀取之本文使連線關閉', async function() {
+        mode = 'open-body'
+        status = 503
+        msInject = 60000 //不由逾時中止
+        let pmClose = new Promise((resolve) => {
+            onClose = () => resolve('closed')
+        })
         let r = await rejectOf(downloadEqs(TOKEN))
-        assert.strict.deepEqual([r.msg, r.isErr, r.cause, Object.keys(r.props)], ['failed to download data: connection failed', true, undefined, ['code']])
-        assert.strict.match(r.props.code, /^[A-Z][A-Z0-9_]+$/)
+        assert.strict.deepEqual(r.props, { code: 'E_HTTP', httpStatus: 503 })
+        let t
+        let pmLate = new Promise((resolve) => {
+            t = setTimeout(() => resolve('still open'), 2000)
+        })
+        assert.strict.equal(await Promise.race([pmClose, pmLate]), 'closed')
+        clearTimeout(t)
+    })
+
+    _.each([
+        ['永不完成', () => new Promise(() => {})],
+        ['被reject', () => Promise.reject(new Error(`cancel failed ${TOKEN}`))],
+        ['同步拋錯', () => {
+            throw new Error(`cancel failed ${TOKEN}`)
+        }],
+        ['沒有本文', null],
+    ], ([name, cancel]) => {
+        it(`test download: HTTP狀態碼非2xx而取消本文${name}時, 仍回報同一錯誤而不等待, 無未處理之reject`, async function() {
+            let n = 0
+            let body = null
+            if (cancel !== null) {
+                body = {
+                    cancel: () => {
+                        n++
+                        return cancel()
+                    },
+                }
+            }
+            let unhandled = []
+            let onUnhandled = (err) => unhandled.push(err)
+            let ls = process.listeners('unhandledRejection')
+            process.removeAllListeners('unhandledRejection')
+            process.on('unhandledRejection', onUnhandled)
+            let m = mock.method(globalThis, 'fetch', async() => ({ ok: false, status: 502, body }))
+            try {
+                let late = new Promise((resolve) => setTimeout(() => resolve('waiting'), 1000))
+                let r = await Promise.race([rejectOf(downloadEqs(TOKEN)), late])
+                assert.strict.deepEqual(r, { msg: 'failed to download data: unexpected http status', isErr: true, cause: undefined, props: { code: 'E_HTTP', httpStatus: 502 } })
+                assert.strict.equal(n, cancel === null ? 0 : 1)
+                await new Promise((resolve) => setImmediate(() => setImmediate(resolve)))
+            }
+            finally {
+                m.mock.restore()
+                process.removeListener('unhandledRejection', onUnhandled)
+                _.each(ls, (f) => process.on('unhandledRejection', f))
+            }
+            assert.strict.deepEqual(unhandled, [])
+        })
     })
 
     it('test download: 連線失敗之原錯誤沒有代碼時, code為E_NETWORK', async function() {
@@ -384,6 +465,8 @@ describe('download', function() {
     _.each([
         { name: '對端不回應', m: 'silent', code: 'E_TIMEOUT', msg: 'failed to download data: timeout' },
         { name: '連線被拒', m: 'refused', code: 'ECONNREFUSED', msg: 'failed to download data: connection failed' },
+        { name: '回應本文讀取逾時', m: 'slow-body', code: 'E_TIMEOUT', httpStatus: 200, msg: 'failed to download data: timeout' },
+        { name: '回應本文傳到一半斷線', m: 'cut-body', code: /^[A-Z][A-Z0-9_]+$/, httpStatus: 200, msg: 'failed to download data: connection failed' },
         { name: 'HTTP狀態碼為401', s: 401, code: 'E_HTTP', httpStatus: 401, msg: 'failed to download data: unexpected http status' },
         { name: '回應不是JSON', b: '<html></html>', code: 'E_RESPONSE', httpStatus: 200, msg: 'failed to download data: response is not valid json' },
         { name: '回應沒有地震清單', b: '{"records":{}}', code: 'E_RESPONSE', msg: '無法取得顯著有感地震之earthquake數據' },
@@ -403,7 +486,8 @@ describe('download', function() {
             let r = await capture(fds)
             assert.strict.deepEqual(r.res, { success: { add: [], modify: [], remove: [] }, failed: [], msgCancel: 'error at proc-callfun-download', compare: null })
             let errs = _.map(_.filter(r.evs, (v) => v.type === 'error'), (v) => [v.event, v.msg, v.code, v.httpStatus])
-            assert.strict.deepEqual(errs, [['proc-callfun-download', c.msg, c.code, c.httpStatus]])
+            let code = _.isRegExp(c.code) && c.code.test(_.get(errs, '0.2')) ? errs[0][2] : c.code //斷線之系統錯誤碼因平台而異
+            assert.strict.deepEqual(errs, [['proc-callfun-download', c.msg, code, c.httpStatus]])
             assert.strict.deepEqual(msAsked, [60000])
             _.each(['fdDwAttime', 'fdDwCurrent', 'fdDwStorage', 'fdResult'], (k) => {
                 assert.strict.deepEqual(fs.readdirSync(fds[k]), ['1.json'], k)

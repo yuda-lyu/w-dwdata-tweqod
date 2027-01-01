@@ -220,6 +220,29 @@ describe('opt', function() {
             })
         })
 
+        //名稱不能建立者(wsemi之winName, 只於Windows判定)於入口拒絕, 先於建立任何資料夾(R-OPT-02)
+        let msgWinName = 'must not contain a name that is reserved on Windows or ends with a dot or space'
+        let msgChar = 'must not contain a name with control characters or <>:"|?*'
+        _.each(KEYS, (k) => {
+            _.each([
+                ['結尾為點', './a.', msgWinName],
+                ['結尾為空白', './a ', msgWinName],
+                ['為保留裝置名', './con', msgWinName],
+                ['之上層為保留裝置名', './nul/a', msgWinName],
+                ['含不允許之字元', './a<b', msgChar],
+                ['含冒號', './a:b', msgChar],
+                ['之上層含不允許之字元', './a?b/c', 'must not contain a parent folder name with control characters or <>:"|?*'],
+            ], ([name, v, desc], i) => {
+                it(`test opt: ${k}之名稱${name}時於Windows上reject且不建立任何資料夾`, async function() {
+                    if (process.platform !== 'win32') {
+                        this.skip() //其他平台為合法名稱
+                    }
+                    let base = newBase(`fd-name-${k}-${i}`)
+                    await expectRejectClean(base, { [k]: v }, `invalid opt.${k}: ${desc}`)
+                })
+            })
+        })
+
         //未給、undefined、null取預設資料夾名稱
         _.each([['未給', 'omit'], ['undefined', undefined], ['null', null]], ([name, v]) => {
             it(`test opt: 七個資料夾為${name}時使用預設資料夾, 結果寫至_result`, async function() {

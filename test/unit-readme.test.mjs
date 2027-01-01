@@ -22,7 +22,7 @@ describe('readme', function() {
 
     //msgsOf, 取表格首欄以反引號括住之各訊息
     let msgsOf = (title) => _.flatMap(_.filter(sectionOf(title).split('\n'), (v) => v.startsWith('| `')), (v) => {
-        return _.map([...v.split(' | ')[0].matchAll(/`([^`]+)`/g)], (m) => m[1])
+        return _.map([...v.split(' | ')[0].matchAll(/`([^`]+)`/g)], (m) => m[1].replaceAll('\\|', '|')) //表格內之直線以\|表示
     })
 
     after(function() {
@@ -39,6 +39,9 @@ describe('readme', function() {
         'invalid opt.fdResult: must be a non-blank string': () => ({ kp: { fdResult: '  ' } }),
         'invalid opt.fdResult: must not contain a NUL character': (fds) => ({ kp: { fdResult: `${fds.fdResult}\0` } }),
         'invalid opt.fdResult: must not contain a blank path segment': (fds) => ({ kp: { fdResult: `${fds.fdResult}/ /b` } }),
+        'invalid opt.fdResult: must not contain a name that is reserved on Windows or ends with a dot or space': (fds) => ({ kp: { fdResult: `${fds.fdResult}/con` }, win: true }),
+        'invalid opt.fdResult: must not contain a name with control characters or <>:"|?*': (fds) => ({ kp: { fdResult: `${fds.fdResult}/a<b` }, win: true }),
+        'invalid opt.fdResult: must not contain a parent folder name with control characters or <>:"|?*': (fds) => ({ kp: { fdResult: `${fds.fdResult}/a<b/c` }, win: true }),
         'invalid opt.funAdd: must be a function': () => ({ kp: { funAdd: 'x' } }),
         'invalid token: must be a non-blank string': () => ({ kp: { funDownloadEqs: null }, token: ' ' }),
         'invalid working folders: they must be paths whose real location can be read': (fds) => {
@@ -68,7 +71,10 @@ describe('readme', function() {
             fs.rmSync(base, { recursive: true, force: true })
             fs.mkdirSync(base, { recursive: true })
             let fds = fdsOf(base)
-            let { opt, kp, token, created } = rejects[msg](fds)
+            let { opt, kp, token, created, win } = rejects[msg](fds)
+            if (win && process.platform !== 'win32') {
+                this.skip() //其他平台為合法名稱
+            }
             let before = readTree(base)
             let m = mock.method(globalThis, 'fetch', () => Promise.reject(new Error('blocked')))
             let err

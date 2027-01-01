@@ -510,6 +510,38 @@ describe('current', function() {
             assert.strict.deepEqual(readTree(base), before)
         })
 
+        //「連結/../x」所到之處因系統而異: Windows以字面消去.., 其他平台由連結之目標往上; 判定須與系統實際所到者一致
+        it(`test current: ${key}為「連結/../x」時依系統實際所到之處判定, 不以字面所見之另一項目誤拒或漏拒`, async function() {
+            let isWin = process.platform === 'win32'
+            let build = async(name) => {
+                let base = `${fdRoot}/linkUp-${key}-${name}`
+                fs.rmSync(base, { recursive: true, force: true })
+                fs.mkdirSync(`${base}/real/deep`, { recursive: true })
+                fs.symlinkSync(path.resolve(`${base}/real/deep`), `${base}/alias`, 'junction') //alias/..於其他平台為real, 於Windows為base
+                fs.symlinkSync(path.resolve(`${base}/real/deep`), `${base}/x1`, 'junction') //只有字面所見者為連結
+                fs.symlinkSync(path.resolve(`${base}/real/deep`), `${base}/real/x2`, 'junction') //只有實際所到者為連結
+                let fds = { ...fdsOf(base), [key]: `${base}/alias/../${name}` }
+                let err = null
+                try {
+                    await runRound(fds, { funDownloadEqs: async() => [] })
+                }
+                catch (e) {
+                    err = e.message
+                }
+                return [err, readTree(base)['real/x1'] === '<dir>']
+            }
+            let msgLink = `invalid ${key}: must not be a symbolic link or junction`
+            //非Windows: 所裝w-dwdata-builder以字面消去..判定連結者, x1仍由其拒絕; 本庫之判定由是否已建立real/x1分辨
+            let [e1, made1] = await build('x1')
+            let [e2, made2] = await build('x2')
+            if (isWin) {
+                assert.strict.deepEqual([e1, made1, e2, made2], [msgLink, false, null, false])
+            }
+            else {
+                assert.strict.deepEqual([made1, e2, made2], [true, msgLink, false])
+            }
+        })
+
         it(`test current: ${key}是否為連結無法判定時以固定訊息拒絕並帶錯誤碼, 不建立任何資料夾`, async function() {
             let base = `${fdRoot}/linkUnknown-${key}`
             fs.rmSync(base, { recursive: true, force: true })

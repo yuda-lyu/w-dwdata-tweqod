@@ -9,18 +9,19 @@ import cstr from 'wsemi/src/cstr.mjs'
 import genErr from 'wsemi/src/genErr.mjs'
 import strdelleft from 'wsemi/src/strdelleft.mjs'
 import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
+import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 
 
-//getJson, 使用nodejs內建fetch取得json數據; 失敗一律reject固定訊息之錯誤並設代碼code, 有HTTP回應而未讀得JSON者另設狀態碼httpStatus; 網址(內有授權碼)、原錯誤與其訊息皆不帶出
+//getJson, 使用nodejs內建fetch取得json數據; 失敗一律reject固定訊息之錯誤並設代碼code, 有HTTP回應而未讀得JSON者(含本文讀到一半斷線或逾時)另設狀態碼httpStatus; 網址(內有授權碼)、原錯誤與其訊息皆不帶出
 let getJson = async(url) => {
 
-    //toErrNet, 連線與回應本文讀取之失敗: 逾時為E_TIMEOUT, 其餘取原錯誤或其cause之系統錯誤碼(如ENOTFOUND、ECONNREFUSED), 沒有者為E_NETWORK
-    let toErrNet = (err) => {
+    //toErrNet, 連線與回應本文讀取之失敗: 逾時為E_TIMEOUT, 其餘取原錯誤或其cause之系統錯誤碼(如ENOTFOUND、ECONNREFUSED), 沒有者為E_NETWORK; extra為另附於錯誤之欄位
+    let toErrNet = (err, extra = {}) => {
         if (get(err, 'name') === 'TimeoutError') {
-            return genErr('E_TIMEOUT', 'failed to download data: timeout')
+            return genErr('E_TIMEOUT', 'failed to download data: timeout', extra)
         }
         let code = getDiagBriefErr(err, { nested: ['cause'] }).errCode
-        return genErr(isestr(code) ? code : 'E_NETWORK', 'failed to download data: connection failed')
+        return genErr(isestr(code) ? code : 'E_NETWORK', 'failed to download data: connection failed', extra)
     }
 
     //fetch, 逾時60秒(涵蓋回應本文之讀取)即拋錯, 避免對端不回應使該輪永不結束
@@ -32,8 +33,9 @@ let getJson = async(url) => {
         throw toErrNet(err)
     }
 
-    //check, fetch於非2xx時不拋錯, 須自行偵測
+    //check, fetch於非2xx時不拋錯, 須自行偵測; 不讀取之本文須取消, 否則連線停在未讀完之狀態至回收為止; 不等待取消完成, 取消失敗不影響錯誤之回報
     if (!res.ok) {
+        pm2resolve(() => res.body?.cancel())()
         throw genErr('E_HTTP', 'failed to download data: unexpected http status', { httpStatus: res.status })
     }
 
@@ -45,7 +47,7 @@ let getJson = async(url) => {
         if (get(err, 'name') === 'SyntaxError') {
             throw genErr('E_RESPONSE', 'failed to download data: response is not valid json', { httpStatus: res.status })
         }
-        throw toErrNet(err)
+        throw toErrNet(err, { httpStatus: res.status })
     }
 }
 

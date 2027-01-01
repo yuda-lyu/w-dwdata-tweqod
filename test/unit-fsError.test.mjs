@@ -1490,11 +1490,12 @@ describe('fsError', function() {
         assert.strict.deepEqual(r3.result, getRes(good3))
     })
 
+    //R-OPT-11: 磁碟代號之相對路徑於呼叫當下定案為該磁碟之工作目錄
     _.each([
-        ['fdResult', 'invalid id for result folder', undefined],
-        ['fdDwStorage', 'failed to copy result file', 'ENOENT'],
-    ], ([key, msg, code]) => {
-        it(`test fsError: Windows上${key}為磁碟代號之相對路徑而<資料夾>/<id>不嚴格位於其內時, 預設處理函數不對該路徑寫入, 該項列failed`, async function() {
+        ['fdResult', (id) => `${id}/${id}.json`],
+        ['fdDwStorage', (id) => `${id}.json`],
+    ], ([key, relOf]) => {
+        it(`test fsError: Windows上${key}為磁碟代號之相對路徑時, 於呼叫當下定案為該磁碟之工作目錄, 於該處寫入而不碰磁碟根`, async function() {
             if (process.platform !== 'win32') {
                 this.skip() //磁碟代號之相對路徑只在Windows
             }
@@ -1505,7 +1506,7 @@ describe('fsError', function() {
             let cwd = process.cwd()
             try {
                 process.chdir(fdCwd)
-                let drive = path.resolve('.').slice(0, 2) //該磁碟之目前目錄即本測試之工作目錄, 故<drive>/<id>落於磁碟根而不在其內
+                let drive = path.resolve('.').slice(0, 2) //該磁碟之目前目錄即本測試之工作目錄, 而以字串組成之<drive>/<id>落於磁碟根
                 assert.ok(path.resolve(drive) !== path.resolve(`${drive}/`), '工作目錄須不為磁碟根')
                 let id = `no-such-item-${process.pid}-${Date.now()}`
                 let fpsRoot = [`${drive}/${id}`, `${drive}/${id}.json`]
@@ -1525,11 +1526,13 @@ describe('fsError', function() {
                 })
                 mocks.push({ restore: () => wr.mock.restore() })
 
-                let r = await run(fds, { [key]: drive, funDownloadEqs: eqsOf({ id, depth: '10.1' }) })
-                assert.strict.deepEqual(r.res, resOf({ failed: failedOf('add', id) }))
-                assert.strict.deepEqual(r.evs, evsItemFail('add', id, msg, code))
+                let eq = { id, depth: '10.1' }
+                let r = await run(fds, { [key]: drive, funDownloadEqs: eqsOf(eq) })
+                assert.strict.deepEqual(r.res, resOf({ add: [id] }))
+                assert.strict.deepEqual(r.evs, [])
                 assert.strict.deepEqual([mk.hit(), hitRoot], [0, 0])
                 assert.strict.deepEqual(fpsRoot.map((fp) => fs.existsSync(fp)), [false, false])
+                assert.strict.deepEqual(fs.readFileSync(path.join(fdCwd, relOf(id)), 'utf8'), JSON.stringify(eq))
             }
             finally {
                 process.chdir(cwd)

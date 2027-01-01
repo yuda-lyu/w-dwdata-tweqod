@@ -21,15 +21,17 @@ import fsCopyFolder from 'wsemi/src/fsCopyFolder.mjs'
 import fsIsPathOverlap from 'wsemi/src/fsIsPathOverlap.mjs'
 import fsDeleteFile from 'wsemi/src/fsDeleteFile.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
-import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 import WDwdataBuilder from 'w-dwdata-builder/src/WDwdataBuilder.mjs'
 import readDataItems from 'w-dwdata-builder/src/readDataItems.mjs'
 import isIdName from 'w-dwdata-builder/src/isIdName.mjs'
 import genIsCaseDup from 'w-dwdata-builder/src/genIsCaseDup.mjs'
 import downloadEqs from './downloadEqs.mjs'
+import toAbsPath from './toAbsPath.mjs'
+import chkFolderLink from './chkFolderLink.mjs'
 
 
 //getEntryResult, 以lstat(不跟隨連結)確認路徑上有無項目, 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 有項目回傳{ found: true }, 沒有項目(lstat回報ENOENT、ENOTDIR)回傳{ found: false }, 無法判定(lstat之其他錯誤)回傳{ error }
@@ -137,19 +139,21 @@ let removeOthers = (fd, nameKeep) => {
  *
  * 預設之funDownload、funGetCurrent、funRemove、funAdd、funModify，其下載與檔案操作失敗時拋出固定訊息之錯誤(不帶網址、路徑與原錯誤訊息，有代碼者另設於code，取得HTTP狀態碼者另設於httpStatus)：funRemove、funAdd、funModify失敗者該項列為失敗、下輪重試；funDownload、funGetCurrent失敗者取消本輪
  *
- * 預設funDownload先下載成功才清空fdDwAttime，下載失敗時各資料夾不變；寫入fdDwStorage與fdDwAttime皆以暫存檔加rename，寫到一半失敗時既有之檔不變(檔案被其他程式占用時重試至多3次)
+ * 預設funDownload先下載成功才清空fdDwAttime，下載失敗時各資料夾不變；寫入fdDwStorage與fdDwAttime皆以暫存檔加rename，寫到一半失敗時既有之檔不變(檔案被其他程式占用時重試至多3次)。rename係以新檔取代既有之檔，不保留既有檔之權限、擁有者與建立時間；rename失敗而暫存檔亦無法刪除者，留下名稱以.tmp結尾之暫存檔，不影響結果(只讀取`<id>.json`)
  *
- * 主鍵值id為有限數字者一律轉為字串後才比對與交給各處理函數，事件與結果之id亦為字串，fdDwStorage與fdResult內之數據維持原值；同一輪下載之主鍵值字串化後相同者，以清單中較前者(較新)為準，並以srLog.warn記一筆
+ * 主鍵值id為有限數字者一律轉為字串後才比對與交給各處理函數，事件與結果之id亦為字串，fdDwStorage與fdResult內之數據維持原值；預設funDownload遇同一輪下載之主鍵值字串化後相同者，以清單中較前者(較新)為準，並以srLog.warn記一筆；自給funDownload者不合併，其清單之主鍵值字串化後不得重複，重複者取消本輪(`error at proc-compare`)
  *
  * 新增項與變更項之`<id>`與`<id>.json`皆須能作為Windows之檔名，各作業系統一致：非空、非`.`與`..`、不含`/`、反斜線、冒號、`<`、`>`、`"`、`|`、`?`、`*`與控制字元，不為保留裝置名(如`CON`、`NUL`，含`CON.1`之類帶副檔名者)，不以點或空白結尾，且`<id>.json`至多255個字元；同一輪下載清單內與另一較先處理之項僅大小寫不同者(逐字元轉小寫後相同)亦視為不符，較先者照常。預設funDownload對不符之項不寫任何檔而仍列入清單(雜湊由數據字串計算)，由w-dwdata-builder列為失敗(訊息`invalid primary key value: must be a single file or folder name`)而不呼叫funAdd、funModify(預設與自訂皆然)，本輪不取消、其他項照常處理。刪除項不作此判定：自訂之funRemove仍會收到，預設funRemove對不能作檔名者列為失敗(訊息`invalid id for result folder`)且不動任何檔案。例外：主鍵值不是非空字串或有限數字(如`''`、`null`、`undefined`、`NaN`)者，於比對階段取消該輪(w-data-scheduler之行為)，不列入failed，各項皆不處理且不更新fdDwCurrent
  *
- * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename；檔案被其他程式占用時重試至多3次，同步等待合計約0.3秒)，之後才刪除`fdResult/<id>`內其他項目；寫入失敗時舊結果不變。`fdResult/<id>/<id>.json`已是資料夾或連結者不寫入，該項列為失敗
+ * 預設funAdd與funModify先將新結果寫入成功(暫存檔加rename，同上；檔案被其他程式占用時重試至多3次，同步等待合計約0.3秒)，之後才刪除`fdResult/<id>`內其他項目；寫入失敗時舊結果不變。`fdResult/<id>/<id>.json`已是資料夾或連結者不寫入，該項列為失敗
  *
- * 選項只讀opt之自有屬性(每鍵讀一次)；opt未給或為null視為全部未給，給了而非一般物件(陣列、函數、類別實例等)即reject(訊息`invalid opt: must be a readable object`)。fdTagRemove等七個資料夾、六個funXxx函數與timeToleranceRemove給了而無效即reject(訊息`invalid opt.<鍵名>: must be <種類描述>`；資料夾路徑含NUL或含純空白之一段者為`invalid opt.<鍵名>: must not contain …`)，未給(undefined與null)取預設；keepAllData與useShowLog無效時取預設
+ * 選項只讀opt之自有屬性(每鍵讀一次)；opt未給或為null視為全部未給，給了而非一般物件(陣列、函數、類別實例等)即reject(訊息`invalid opt: must be a readable object`)。fdTagRemove等七個資料夾、六個funXxx函數與timeToleranceRemove給了而無效即reject(訊息`invalid opt.<鍵名>: must be <種類描述>`；資料夾路徑含NUL或含純空白之一段者，與於Windows有一段不能建立者〔含`<`、`>`、`:`、`"`、`|`、`?`、`*`或控制字元、以點或空白結尾、為保留裝置名如`con`〕，為`invalid opt.<鍵名>: must not contain …`)，未給(undefined與null)取預設；keepAllData與useShowLog無效時取預設
+ *
+ * 七個資料夾之相對路徑(含預設值)於呼叫當下依工作目錄定案為絕對路徑，其後改變工作目錄不影響各階段
  *
  * 七個資料夾(fdTagRemove、fdDwStorage、fdDwAttime、fdDwCurrent、fdResult、fdTaskCpActualSrc、fdTaskCpSrc)任兩個不得相同或互相包含(依實際位置判定，跟進符號連結與junction，尚不存在者依最長之既存上層推算)，否則reject(訊息`invalid working folders: they must not be the same or contain one another`)；任一路徑之實際位置無從判定(如權限不足、懸空連結、指向檔案之junction)亦reject(訊息`invalid working folders: they must be paths whose real location can be read`)
  *
- * fdDwAttime與fdDwCurrent本身不得為符號連結或junction，否則reject(訊息`invalid <鍵名>: must not be a symbolic link or junction`)；其他五個資料夾與各資料夾之上層可為連結
+ * fdDwAttime與fdDwCurrent本身不得為符號連結或junction，否則reject(訊息`invalid <鍵名>: must not be a symbolic link or junction`)；判定對象為作業系統依該路徑實際到達之項目，路徑以分隔字元結尾者亦同；其他五個資料夾與各資料夾之上層可為連結
  *
  * 上述檢測全部通過後才建立資料夾(fdTagRemove僅timeToleranceRemove大於0時建立)，故檢測不過時不會留下任何新建之資料夾；資料夾建不起來或路徑不是資料夾(指向資料夾之連結視為資料夾)即reject(訊息`invalid <鍵名>: can not be created or used as a folder`，系統錯誤碼設於code，不帶路徑)，此時已建立之前面各資料夾仍保留
  *
@@ -166,12 +170,14 @@ let removeOthers = (fd, nameKeep) => {
  * @param {Object} [opt.srLog=null] 輸入事件紀錄物件，需提供函數info、warn與error，各接收一紀錄物件，供偵測數據變更時紀錄各階段事件，未提供時不進行紀錄，warn用於逐項處理有失敗之彙總(fail-items-stage-main)、更新fdDwCurrent時未套用之項(move-data-to-current)、fdDwCurrent內之無效數據檔(read-data-from-current)與同一輪下載之主鍵值相同(merge-same-id)，預設null
  * @param {Boolean} [opt.useShowLog=true] 輸入是否於偵測過程將錯誤與取消訊息輸出至console布林值，false時不輸出任何內容至console，預設true
  * @param {Function} [opt.funDownloadEqs=null] 輸入自定義下載地震數據函數，回傳資料陣列(不改動該陣列)，預設null
- * @param {Function} [opt.funDownload=null] 輸入當前下載數據hash之函數，回傳資料陣列，各項之有限數字主鍵值會轉為字串(不改動傳入之物件)，預設null
- * @param {Function} [opt.funGetCurrent=null] 輸入已下載數據hash之函數，回傳資料陣列，各項之有限數字主鍵值會轉為字串(不改動傳入之物件)，預設null
+ * @param {Function} [opt.funDownload=null] 輸入當前下載數據hash之函數，回傳資料陣列，各項須為可存成JSON之純資料物件，主鍵值字串化後不得重複(重複者取消本輪)；有限數字主鍵值會轉為字串(不改動傳入之物件)，該項交給處理函數者為其自有屬性之複本(不含原型上之方法與屬性)，預設null
+ * @param {Function} [opt.funGetCurrent=null] 輸入已下載數據hash之函數，回傳資料陣列，各項之有限數字主鍵值會轉為字串(同funDownload)，預設null
  * @param {Function} [opt.funAdd=null] 輸入當有新資料時，需要連動處理之函數，須可重複執行，未給予時自fdDwStorage將`<id>.json`寫入`fdResult/<id>`(暫存檔加rename)，成功後刪除該資料夾內其他項目，預設null
  * @param {Function} [opt.funModify=null] 輸入當有資料需更新時，需要連動處理之函數，須可重複執行，未給予時同funAdd之預設處理，預設null
  * @param {Function} [opt.funRemove=null] 輸入當有資料需刪除時，需要連動處理之函數，須可重複執行，未給予時刪除`fdResult/<id>`資料夾，該路徑沒有任何項目時視為已刪除，有項目但不是實體資料夾(檔案、符號連結、目錄連結，含Windows之掛載點型目錄連結)時不刪除且判為失敗，預設null
  * @param {Number} [opt.timeToleranceRemove=0] 輸入刪除任務之防抖時長，單位ms，須為非負整數(數字字串亦可)，預設0，代表不使用。只延後移除觸發任務紀錄：偵測到缺漏之當輪仍立即呼叫funRemove(預設funRemove即刪除該項之結果資料夾)，見w-data-scheduler之README〈何時用 / 不適用〉
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期輸入時輸出警告布林值，須恰為true才生效，警告為固定詞彙(不含輸入值)，同一鍵同一行程只警告一次，預設false
+ * @param {Function} [opt.funLog=null] 輸入警告之出口函數，格式為(msg, { fn, reason, key })=>{}，其中fn為警告來源之標籤'w-dwdata-tweqod WDwdataTweqod'，僅opt.debug為true時使用，未給則以console.warn輸出，預設null
  * @returns {Object} 回傳事件物件，可呼叫函數on監聽change事件與end事件，end事件之監聽函數接收本輪結果物件{ success, failed, msgCancel, compare }：success為{ add, modify, remove }各為成功之主鍵值陣列，failed為失敗之項，msgCancel為取消原因(未取消為空字串)，compare為比對所得之筆數{ numRemove, numAdd, numModify, numSame }(未完成比對者為null)，格式見w-dwdata-builder
  * @example
  *
@@ -268,26 +274,31 @@ let WDwdataTweqod = async(token, opt = {}) => {
     //keepAllData
     let keepAllData = rd('keepAllData', true, isbol, 'a boolean', 'true')
 
+    //rdFd, 讀取工作資料夾: 名稱不能建立者(winName, 判定同wsemi之建立資料夾函數)一併拒絕; 檢測後轉為呼叫當下之絕對路徑, 其後各預設函數(由建構器於等待之後呼叫)只用該值, 不受工作目錄之改變影響
+    let rdFd = (key, def) => {
+        return toAbsPath(rd.strictPath(key, def, { nonBlank: true, winName: true }))
+    }
+
     //fdTagRemove, 暫存標記為刪除數據資料夾
-    let fdTagRemove = rd.strictPath('fdTagRemove', './_tagRemove', { nonBlank: true })
+    let fdTagRemove = rdFd('fdTagRemove', './_tagRemove')
 
     //fdDwStorage
-    let fdDwStorage = rd.strictPath('fdDwStorage', './_dwStorage', { nonBlank: true })
+    let fdDwStorage = rdFd('fdDwStorage', './_dwStorage')
 
     //fdDwAttime
-    let fdDwAttime = rd.strictPath('fdDwAttime', './_dwAttime', { nonBlank: true })
+    let fdDwAttime = rdFd('fdDwAttime', './_dwAttime')
 
     //fdDwCurrent
-    let fdDwCurrent = rd.strictPath('fdDwCurrent', './_dwCurrent', { nonBlank: true })
+    let fdDwCurrent = rdFd('fdDwCurrent', './_dwCurrent')
 
     //fdResult
-    let fdResult = rd.strictPath('fdResult', './_result', { nonBlank: true })
+    let fdResult = rdFd('fdResult', './_result')
 
     //fdTaskCpActualSrc, 儲存完整任務狀態資料夾
-    let fdTaskCpActualSrc = rd.strictPath('fdTaskCpActualSrc', './_taskCpActualSrc', { nonBlank: true })
+    let fdTaskCpActualSrc = rdFd('fdTaskCpActualSrc', './_taskCpActualSrc')
 
     //fdTaskCpSrc
-    let fdTaskCpSrc = rd.strictPath('fdTaskCpSrc', './_taskCpSrc', { nonBlank: true })
+    let fdTaskCpSrc = rdFd('fdTaskCpSrc', './_taskCpSrc')
 
     //srLog
     let srLog = rd.read('srLog')
@@ -333,11 +344,9 @@ let WDwdataTweqod = async(token, opt = {}) => {
         throw new Error('invalid working folders: they must not be the same or contain one another')
     }
 
-    //check, fdDwAttime與fdDwCurrent本身為連結(符號連結、junction)者拒絕: 清空、複製與完全同步皆不跟進連結(目標為連結時不刪除多出之項), 每輪皆不能正常更新; 先於建立任何資料夾; 路徑先正規化, 免尾端之分隔字元使連結被跟進
-    each([['fdDwAttime', fdDwAttime], ['fdDwCurrent', fdDwCurrent]], ([name, fd]) => {
-        if (chkFsResult(fsGetEntryKind(path.resolve(fd)), `invalid ${name}: can not be created or used as a folder`) === 'link') {
-            throw new Error(`invalid ${name}: must not be a symbolic link or junction`)
-        }
+    //check, fdDwAttime與fdDwCurrent本身為連結(符號連結、junction)者拒絕: 清空、複製與完全同步皆不跟進連結(目標為連結時不刪除多出之項), 每輪皆不能正常更新; 先於建立任何資料夾
+    each({ fdDwAttime, fdDwCurrent }, (fd, name) => {
+        chkFolderLink(fd, name)
     })
 
     //prepFolder, 建立資料夾(已為資料夾或指向資料夾之連結者不動); 建不起來或不是資料夾時拋固定訊息(不帶路徑與原錯誤訊息, 系統錯誤碼設於code), 格式同w-data-scheduler
@@ -378,7 +387,12 @@ let WDwdataTweqod = async(token, opt = {}) => {
             if (!isfun(get(srLog, 'warn'))) {
                 return
             }
-            Promise.resolve(srLog.warn(o)).catch(warnSrLogFail)
+            let r = srLog.warn(o)
+            pm2resolve(() => Promise.resolve(r))().then(({ state }) => { //先轉為Promise, 只有then之物件亦接得到其失敗
+                if (state !== 'success') {
+                    warnSrLogFail()
+                }
+            })
         }
         catch (err) {
             warnSrLogFail()

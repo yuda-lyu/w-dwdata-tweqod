@@ -48,3 +48,6 @@
 | 2026-12-31 | 自有套件 | `w-dwdata-tweq`(承接 `#38`) | `#42` 已處置:讀取數據檔、檔名規則、僅大小寫不同三項兩庫皆改用 `w-dwdata-builder` 所提供者;下載失敗之訊息與 `code` 兩庫相同。主鍵值轉字串(R-FSE-12)為本庫特有,不需比照 | 兩庫 `src/downloadEqs.mjs`、`w-dwdata-builder` 1.1.79 |
 | 2026-12-31 | 自有套件 | `w-dwdata-tweqod` 之 `getJson` | `#43` 低。非 2xx 時未取消回應本文即拋錯,連線須待本文讀完或被回收才釋放;`w-dwdata-tweq` 同形處先取消本文。本輪範圍外,未改 | `src/downloadEqs.mjs` 之 `getJson` |
 | 2026-12-31 | 自有套件 | `w-dwdata-tweqod` 之 `getJson`(承接 `#43`) | `#44` 採納:下一次更新比照 `w-dwdata-tweq` 先取消回應本文再拋錯;改後兩庫之 `getJson` 內容相同,再評估是否抽為共用函數 | 主控裁定;`w-dwdata-tweq` 之 `src/cancelBody.mjs` |
+| 2027-01-01 | 自有套件 | `wsemi` | `#45` 「相對路徑於檢測後定案為絕對路徑(Windows 以外不消去 `..`)」(`src/toAbsPath.mjs`)與「工作資料夾本身是否為連結,依作業系統實際到達之項目判定」(`src/chkFolderLink.mjs`)於 `w-dwdata-builder`、`w-dwdata-tweqod`、`w-dwdata-tweq`、`w-dwdata-ftp` 各有一份同樣內容,前者 `w-data-scheduler` 亦有;建議由 `wsemi` 提供後各套件改用。`strictPath` 之 `abs: true` 會以字面消去 `..`,不合此用 | 本庫 `test/unit-paths.test.mjs` 所列之兩平台各值 |
+| 2027-01-01 | 處置 | 承接 `#43`、`#44` | `#46` 已做:非 2xx 時取消不讀取之本文而不等待;與 `w-dwdata-tweq` 之 `getJson` 內容相同(只差 `fetch` 之設定) | `src/downloadEqs.mjs`;`test/unit-download.test.mjs` |
+| 2027-01-01 | 處置 | 承接 `#45` | `#47` **處置(2027-01-01)**:前者由主控併入既有之共用函數提案,待裁定;後者於 `wsemi` 下一輪評估以 `fsGetEntryKind` 之選項提供.定案前各套件維持內部檔,內容一致 | 主控裁定 |

@@ -40,16 +40,22 @@
 
 ## 5. 依賴與測試
 
-- 依賴:`w-dwdata-builder` ^1.1.79、`wsemi` ^1.9.132;`w-package-tools` ^1.1.49(devDependencies)。
-- 測試期望依 `wsemi` 1.9.128 以上(錯誤帶 `code`、讀不到即失敗)、`w-dwdata-builder` 1.1.79(主鍵值之判定)、`w-data-scheduler` 1.0.109(`error` 事件帶 `httpStatus`)之行為寫定;以較舊者執行時相應案為紅。
-- 測試:`npm test`(13 檔 777 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔磁碟代號相對路徑、掛載點型目錄連結、junction 之資料夾關係〕於其他平台略過,名稱規則之平台一致另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(平行約 1 分鐘);本套件無 e2e。呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(規則帳本 R-TEST-01),一輪之夾具與執行輔助共用 `test/tools/roundTools.mjs`。
+- 依賴:`w-dwdata-builder` ^1.1.80、`wsemi` ^1.9.135;`w-package-tools` ^1.1.50(devDependencies)。
+- 測試期望依 `wsemi` 1.9.128 以上(錯誤帶 `code`、讀不到即失敗)、`w-dwdata-builder` 1.1.79(主鍵值之判定)、`w-data-scheduler` 1.0.109 以上(`error` 事件帶 `httpStatus`)之行為寫定;以較舊者執行時相應案為紅。
+- 測試:`npm test`(15 檔 905 案,其中符號連結 3 案於無建立權限之 Windows 略過;Windows 專屬案〔不能建立之資料夾名稱、磁碟代號相對路徑、掛載點型目錄連結、junction 之資料夾關係〕於其他平台略過,名稱規則之平台一致另以注入 `process.platform` 之案驗之);全部非瀏覽器,任何 `src` 改動皆全跑(平行約 1 分鐘);本套件無 e2e。呼叫本套件之測試檔首行匯入 `test/tools/netGuard.mjs`(規則帳本 R-TEST-01),一輪之夾具與執行輔助共用 `test/tools/roundTools.mjs`。
 - 測試期望已隨 `w-data-scheduler` 新版更新:晚於 1.0.104 之版本其 `error` 事件帶原錯誤之 `code`,期望值依造成該失敗之系統錯誤碼寫明(無代碼者不得有此欄);以 1.0.104 執行時 `unit-fsError` 12 案為紅。
 - 回饋與提案見 `sgud/feedback/feedback.md`。
-- 最近一輪(2026-12-31,tq1984,晚於 1.0.129):數據檔之讀取與主鍵值判定換用 `w-dwdata-builder` 1.1.79 所提供者,刪除本庫自寫之同義函數;回應內容不合之各種失敗一律帶 `E_RESPONSE`;六件外部審查之發現處理完畢(改程式三件、改文件三件)。本身為連結之檢查與資料夾之建立仍由本庫為之(先於建構器執行)。主鍵值合格之輸入以新舊多輪對拍確認結果不變(刻意改變者除外)。
+- 最近一輪(2027-01-01,dw2080,晚於 1.0.130):
+  - 連結檢查依作業系統實際所到之處(R-OPT-10)、相對路徑於呼叫當下定案(R-OPT-11)、不能建立之資料夾名稱於入口拒絕(R-OPT-01)。
+  - 非 2xx 之回應取消其本文而不等待;讀取本文失敗者帶 `httpStatus`(R-DW-01)。
+  - 有效輸入之新舊對拍 100 情境 300 輪 0 處不同;機械變異無未處置者。
+- 前一輪(2026-12-31,tq1984,晚於 1.0.129):數據檔之讀取與主鍵值判定換用 `w-dwdata-builder` 1.1.79 所提供者,刪除本庫自寫之同義函數;回應內容不合之各種失敗一律帶 `E_RESPONSE`;六件外部審查之發現處理完畢(改程式三件、改文件三件)。本身為連結之檢查與資料夾之建立仍由本庫為之(先於建構器執行)。主鍵值合格之輸入以新舊多輪對拍確認結果不變(刻意改變者除外)。
 
 ## 6. 選項檢測、資料夾關係、下載逾時、下載清單
 
+- R-OPT-11、連結檢查依作業系統實際所到之處、不能建立之資料夾名稱於入口拒絕,晚於 1.0.130。實作:`rdFd`、`src/toAbsPath.mjs`、`src/chkFolderLink.mjs`(兩檔與 `w-dwdata-builder` 內容相同,共用函數之提案見回饋 `#45`)。
+- Windows 以外,`fdDwAttime`、`fdDwCurrent` 為「連結/../x」者:`w-dwdata-builder` 1.1.80 起與本庫相同,依系統實際所到之處判定。
 - R-OPT-01～10、R-DW-01～05 已做(R-OPT-10、R-DW-01～05 晚於 1.0.128;R-OPT-06 併入 R-DW)。對外行為改變見 README〈Breaking changes〉。
 - 建到第 N 個資料夾失敗時,先前已建者保留。
-- 下載失敗一律取消本輪並發固定訊息之錯誤事件,七個資料夾之內容不變;`error` 事件與 `srLog.error` 帶 `code`,有 HTTP 回應者另帶 `httpStatus`(由依賴轉交)。回應不是 JSON、沒有地震清單、紀錄缺必要欄位或時間不可解讀者,`code` 皆為 `E_RESPONSE`(晚於 1.0.129)。
+- 下載失敗一律取消本輪並發固定訊息之錯誤事件,七個資料夾之內容不變;`error` 事件與 `srLog.error` 帶 `code`,已收到狀態碼者另帶 `httpStatus`(由依賴轉交;讀取本文失敗者亦帶,晚於 1.0.130)。回應不是 JSON、沒有地震清單、紀錄缺必要欄位或時間不可解讀者,`code` 皆為 `E_RESPONSE`(晚於 1.0.129)。
 - 依賴行為(本庫不改):`w-data-scheduler` 1.0.104 對清單中缺少之項立即呼叫 `funRemove`,`timeToleranceRemove` 只延後任務狀態之刪除,不保留 `fdResult` 之結果(R-OPT-09;JSDoc 與 README 已載)。
