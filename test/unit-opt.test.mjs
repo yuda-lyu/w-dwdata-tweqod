@@ -644,7 +644,7 @@ describe('opt', function() {
         //dropJunctions, 拆除連結本身並回驗目標完好
         let dropJunctions = (links, target, before) => {
             _.each(links, (fp) => {
-                fs.rmdirSync(fp)
+                fs.unlinkSync(fp)
                 assert.strict.equal(fs.existsSync(fp), false)
             })
             assert.strict.deepEqual(snap(target), before)
@@ -708,7 +708,7 @@ describe('opt', function() {
                 assert.strict.equal(fs.readFileSync(path.join(real, eqA.id, `${eqA.id}.json`), 'utf8'), JSON.stringify(eqA))
             }
             finally {
-                fs.rmdirSync(link)
+                fs.unlinkSync(link)
             }
         })
 
@@ -720,7 +720,7 @@ describe('opt', function() {
                 await expectRejectClean(base, { ...dirs(base), fdResult: link }, msgReal)
             }
             finally {
-                fs.rmdirSync(link)
+                fs.unlinkSync(link)
             }
         })
 
@@ -793,7 +793,10 @@ describe('opt', function() {
             assert.strict.equal(fs.readFileSync(fds.fdTagRemove, 'utf8'), 'occupied')
         })
 
-        it('test opt: 資料夾為指向檔案之junction時於關係檢測即reject(實際位置無從判定)', async function() {
+        it('test opt: 資料夾為指向檔案之junction時於關係檢測即reject(實際位置無從判定)(Windows)', async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //junction僅Windows有; 其他平台所建者為指向檔案之符號連結, 其實際位置可判定而不屬本案之情形
+            }
             let base = newBase('mk-link-file')
             let fds = dirs(base)
             let fp = path.join(base, 'target.txt')
@@ -804,7 +807,7 @@ describe('opt', function() {
                 assert.strict.equal(fs.readFileSync(fp, 'utf8'), 'target')
             }
             finally {
-                fs.rmdirSync(fds.fdResult)
+                fs.unlinkSync(fds.fdResult)
             }
         })
 

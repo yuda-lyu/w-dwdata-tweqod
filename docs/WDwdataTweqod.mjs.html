@@ -46,7 +46,6 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>import fs from 'fs'
-import path from 'path'
 import each from 'lodash-es/each.js'
 import get from 'lodash-es/get.js'
 import reverse from 'lodash-es/reverse.js'
@@ -64,6 +63,8 @@ import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsCopyFileSafe from 'wsemi/src/fsCopyFileSafe.mjs'
 import fsCleanFolder from 'wsemi/src/fsCleanFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
+import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import fsCopyFolder from 'wsemi/src/fsCopyFolder.mjs'
 import fsIsPathOverlap from 'wsemi/src/fsIsPathOverlap.mjs'
 import fsDeleteFile from 'wsemi/src/fsDeleteFile.mjs'
@@ -77,36 +78,7 @@ import readDataItems from 'w-dwdata-builder/src/readDataItems.mjs'
 import isIdName from 'w-dwdata-builder/src/isIdName.mjs'
 import genIsCaseDup from 'w-dwdata-builder/src/genIsCaseDup.mjs'
 import downloadEqs from './downloadEqs.mjs'
-import toAbsPath from './toAbsPath.mjs'
 import chkFolderLink from './chkFolderLink.mjs'
-
-
-//getEntryResult, 以lstat(不跟隨連結)確認路徑上有無項目, 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 有項目回傳{ found: true }, 沒有項目(lstat回報ENOENT、ENOTDIR)回傳{ found: false }, 無法判定(lstat之其他錯誤)回傳{ error }
-//不以wsemi之fsIsFolder、fsExists代替: fsIsFolder於lstat遭拒時回傳false, fsExists於lstat與stat皆遭拒時回傳false, 皆分不出「沒有項目」與「無法判定」
-//fsCreateFolder、fsDeleteFolder自1.9.128起讀不到狀態即回error並帶系統錯誤碼, 但建立前之判定與刪除後之確認仍須由本函數為之
-let getEntryResult = (fp) => {
-
-    try {
-        fs.lstatSync(fp)
-    }
-    catch (err) {
-        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
-            return { found: false }
-        }
-        return { error: err }
-    }
-
-    return { found: true }
-}
-
-
-//getNoEntryResult, 確認路徑上沒有任何項目, 回傳形式同getEntryResult: 有項目或無法判定回傳{ error }
-let getNoEntryResult = (fp) => {
-
-    let r = getEntryResult(fp)
-
-    return r.found ? { error: 'entry exists' } : r
-}
 
 
 //strIds, 清單各項之主鍵值為有限數字者轉為字串(複製該項, 不改動傳入之項), 使比對不因數字與字串之別而拋錯或判為不同項; 其餘主鍵值與不是陣列之清單原樣回傳, 由排程器判錯
@@ -139,7 +111,8 @@ let getFdResultItem = (fdResult, id) => {
 }
 
 
-//removeOthers, 刪除資料夾fd內名稱nameKeep以外之項目(實體資料夾遞迴刪除, 檔案與連結只移除本身而不跟隨); 列舉結果未見nameKeep時不刪任何項目而回傳error; 回傳形式同getEntryResult
+//removeOthers, 刪除資料夾fd內名稱nameKeep以外之項目(實體資料夾遞迴刪除, 檔案與連結只移除本身而不跟隨); 列舉結果未見nameKeep時不刪任何項目而回傳error; 回傳形式同wsemi之檔案函數而交由chkFsResult檢查: 成功回傳{}, 失敗回傳{ error }
+//項目之路徑以原寫法接名稱, 不以path.join、path.resolve組出: 兩者以字面消去'..', 於Windows以外其前為連結者會刪到他處(R-FSE-14)
 let removeOthers = (fd, nameKeep) => {
 
     try {
@@ -152,7 +125,7 @@ let removeOthers = (fd, nameKeep) => {
 
         each(names, (name) => {
             if (name !== nameKeep) {
-                let fp = path.join(fd, name)
+                let fp = `${fd}/${name}`
                 if (fsIsFolder(fp)) {
                     fs.rmSync(fp, { recursive: true, force: true })
                 }
@@ -323,7 +296,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
     //rdFd, 讀取工作資料夾: 名稱不能建立者(winName, 判定同wsemi之建立資料夾函數)一併拒絕; 檢測後轉為呼叫當下之絕對路徑, 其後各預設函數(由建構器於等待之後呼叫)只用該值, 不受工作目錄之改變影響
     let rdFd = (key, def) => {
-        return toAbsPath(rd.strictPath(key, def, { nonBlank: true, winName: true }))
+        return fsGetAbsPath(rd.strictPath(key, def, { nonBlank: true, winName: true }))
     }
 
     //fdTagRemove, 暫存標記為刪除數據資料夾
@@ -430,20 +403,15 @@ let WDwdataTweqod = async(token, opt = {}) => {
 
     //callSrLogWarn, 有提供函數srLog.warn時呼叫之, 同步拋錯與回傳之Promise(含thenable)被reject皆接住, 不影響本輪亦不成為未處理之rejection; 不等待其完成(作法同w-dwdata-builder)
     let callSrLogWarn = (o) => {
-        try {
-            if (!isfun(get(srLog, 'warn'))) {
-                return
+        pm2resolve(async() => { //以async函數包之, 使只有then之物件亦接得到其失敗
+            if (isfun(get(srLog, 'warn'))) {
+                await srLog.warn(o)
             }
-            let r = srLog.warn(o)
-            pm2resolve(() => Promise.resolve(r))().then(({ state }) => { //先轉為Promise, 只有then之物件亦接得到其失敗
-                if (state !== 'success') {
-                    warnSrLogFail()
-                }
-            })
-        }
-        catch (err) {
-            warnSrLogFail()
-        }
+        })().then(({ state }) => {
+            if (state !== 'success') {
+                warnSrLogFail()
+            }
+        })
     }
 
     //saveDataFile, 以暫存檔加改名寫入文字檔, 寫到一半失敗時既有之檔不變; 失敗拋固定訊息之錯誤(系統錯誤碼設於code)
@@ -615,7 +583,9 @@ let WDwdataTweqod = async(token, opt = {}) => {
         }
 
         //該路徑沒有任何項目才算刪除完成(原本即沒有項目者同); 檔案、符號連結、目錄連結(含目標已不存在者)判為失敗, 不刪除亦不跟隨連結(判別同funAdd、funModify: 僅fsIsFolder成立者視為結果資料夾); 無法判定者判為失敗(fsDeleteFolder成功之後才讀不到者同)
-        chkFsResult(getNoEntryResult(fd), 'failed to delete result folder')
+        if (chkFsResult(fsGetEntryKind(fd), 'failed to delete result folder') !== 'none') {
+            throw new Error('failed to delete result folder')
+        }
 
     }
     if (!isfun(funRemove)) {
@@ -629,7 +599,7 @@ let WDwdataTweqod = async(token, opt = {}) => {
         let fd = getFdResultItem(fdResult, id)
         if (!fsIsFolder(fd)) {
             //無法判定該路徑有無項目者不建立亦不寫入: 該路徑可能是指向他處之連結, 寫入與其後之清除會作用於指向處
-            chkFsResult(getEntryResult(fd), 'failed to create result folder')
+            chkFsResult(fsGetEntryKind(fd), 'failed to create result folder')
             chkFsResult(fsCreateFolder(fd), 'failed to create result folder')
         }
 
@@ -694,7 +664,7 @@ export default WDwdataTweqod
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 10:03:51 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Jan 02 2027 18:47:10 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

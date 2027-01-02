@@ -705,6 +705,48 @@ describe('fsError', function() {
         assert.strict.deepEqual(r2.result, getRes(b))
     })
 
+    //lstat為資料夾而取不到實際位置者(分不出實體資料夾與掛載點型目錄連結)屬無法判定, 系統錯誤碼須在code(R-FSE-02、R-FSE-04)
+    _.each([
+        ['預設funRemove', 'remove', 'failed to delete result folder', (a, b) => [b]],
+        ['預設funModify', 'modify', 'failed to create result folder', (a, b) => [getEq(idA, '20.1'), b]],
+    ], ([name, mode, msg, genEqs]) => {
+        it(`test fsError: ${name}取不到結果資料夾之實際位置(realpath遭拒)時, 該項列failed且帶code, 結果保留, 排除後下輪成功`, async () => {
+            let { fds, a, b, fp } = await setupAB(`${mode}NoReal`)
+            let eqs = genEqs(a, b)
+
+            //fs.realpathSync與其native皆須擋下, 只擋該路徑; native設於替身者會寫到原函數上, 故須另行還原
+            let hit = 0
+            let genFake = (ori) => (p, ...args) => {
+                if (typeof p === 'string' && path.resolve(p) === path.resolve(fp)) {
+                    hit++
+                    throw Object.assign(new Error(`EACCES: mock failure, realpath '${p}'`), { code: 'EACCES' })
+                }
+                return ori(p, ...args)
+            }
+            let oriNative = fs.realpathSync.native
+            let m = mock.method(fs, 'realpathSync', genFake(fs.realpathSync))
+            fs.realpathSync.native = genFake(oriNative)
+            let restore = () => {
+                m.mock.restore()
+                fs.realpathSync.native = oriNative
+            }
+            mocks.push({ restore })
+
+            let r1 = await runCapture(fds, { funDownload: funDownloadOf(fds, eqs, [idA, idB]) })
+            restore()
+            assert.ok(hit >= 1, '替身須實際被呼叫')
+            assert.strict.deepEqual(r1.res, resOf({ failed: failedOf(mode, idA), same: 1 }))
+            assert.strict.deepEqual(r1.evs, evsItemFail(mode, idA, msg, 'EACCES'))
+            assert.strict.deepEqual(r1.errs.map(pickErr), [{ msg, code: 'EACCES', cause: undefined, keys: ['code'] }])
+            chkErrNoLeak(r1.errs[0])
+            assert.strict.deepEqual(r1.result, getRes(a, b))
+
+            let r2 = await run(fds, { funDownload: funDownloadOf(fds, eqs, [idA, idB]) })
+            assert.strict.deepEqual(r2.res, resOf({ [mode]: [idA], same: 1 }))
+            assert.strict.deepEqual(r2.result, getRes(...eqs))
+        })
+    })
+
     _.each(denyModes, (c) => {
         it(`test fsError: 預設funAdd無法讀取結果位置(${c.name})時, 該項列failed且帶code, 不建立亦不寫入, 排除後下輪成功`, async () => {
             let fds = initFolders(`addUnknown${c.key}`)

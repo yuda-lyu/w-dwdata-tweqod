@@ -224,6 +224,19 @@ console.log(fs.readFileSync('./_result/114116/114116.json', 'utf8'))
 
 ## Breaking changes
 
+### Old results are removed in the folder that was written, also when its path has `..` after a symbolic link
+Applies to the release after 1.0.131.
+
+- **`fdResult` with `..` after a symbolic link** (for example `link/../result`) and the default `funAdd` and `funModify`, on systems other than Windows
+    - **Before**: the new result was written to the folder that the system reaches, but the other items were removed from the path with `..` removed as text, which can be another folder. When that folder did not exist, the item was listed in `failed` in every round with `failed to clean result folder`. When it existed, its items were deleted, and the old items beside the new result stayed.
+    - **After**: both steps use the folder that the system reaches, which is the parent of the folder the link points to.
+- **`code` when the real location of `fdResult/<id>` cannot be read** (for example no permission), with the default `funRemove`
+    - **Before**: the error `failed to delete result folder` had no `code`.
+    - **After**: it has the system error code. The message is the same.
+- **Migration**
+    - If `fdResult` has `..` after a symbolic link, check whether files of the other folder were deleted by earlier versions.
+    - If your code compares whole error objects, accept the additional `code`.
+
 ### Relative folders are fixed when the function is called, and folder names that cannot be created are rejected first
 Applies to the release after 1.0.130.
 

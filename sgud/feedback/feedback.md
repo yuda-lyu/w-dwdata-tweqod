@@ -51,3 +51,6 @@
 | 2027-01-01 | 自有套件 | `wsemi` | `#45` 「相對路徑於檢測後定案為絕對路徑(Windows 以外不消去 `..`)」(`src/toAbsPath.mjs`)與「工作資料夾本身是否為連結,依作業系統實際到達之項目判定」(`src/chkFolderLink.mjs`)於 `w-dwdata-builder`、`w-dwdata-tweqod`、`w-dwdata-tweq`、`w-dwdata-ftp` 各有一份同樣內容,前者 `w-data-scheduler` 亦有;建議由 `wsemi` 提供後各套件改用。`strictPath` 之 `abs: true` 會以字面消去 `..`,不合此用 | 本庫 `test/unit-paths.test.mjs` 所列之兩平台各值 |
 | 2027-01-01 | 處置 | 承接 `#43`、`#44` | `#46` 已做:非 2xx 時取消不讀取之本文而不等待;與 `w-dwdata-tweq` 之 `getJson` 內容相同(只差 `fetch` 之設定) | `src/downloadEqs.mjs`;`test/unit-download.test.mjs` |
 | 2027-01-01 | 處置 | 承接 `#45` | `#47` **處置(2027-01-01)**:前者由主控併入既有之共用函數提案,待裁定;後者於 `wsemi` 下一輪評估以 `fsGetEntryKind` 之選項提供.定案前各套件維持內部檔,內容一致 | 主控裁定 |
+| 2027-01-02 | 處置 | 承接 `#45`、`#47` | `#48` 已做:`src/toAbsPath.mjs` 刪除而改用 `wsemi` 之 `fsGetAbsPath`;`src/chkFolderLink.mjs` 改用 `fsGetEntryKind` 之 `useSelfPath`。兩平台逐值對拍,位置與判定 0 處不同 | R-OPT-10、R-OPT-11 |
+| 2027-01-02 | 自有套件 | `wsemi` 之 `fsCleanFolder` | `#49` 低。「清除資料夾內某一名稱以外之全部項目」於本庫與 `w-dwdata-ftp` 各有一份 `removeOthers`;現行 `fsCleanFolder` 沒有保留指定名稱之選項。建議提供(列舉未見該名稱時不刪任何項目、連結只移除本身、路徑以原寫法接名稱),提供後各套件改用 | 本庫 `src/WDwdataTweqod.mjs` 之 `removeOthers` |
+| 2027-01-02 | 處置 | 承接 `#49` | `#50` `wsemi` 1.9.138 之 `fsCleanFolder` 已有 `keeps`。本庫下一輪評估以它取代 `removeOthers`:須先確認保留之項目存在(現行於列舉未見該名稱時不刪任何項目而回錯誤,此保護不可少) | 主控裁定 |

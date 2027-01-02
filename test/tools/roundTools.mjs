@@ -1,6 +1,5 @@
 //roundTools, 供各測試檔共用: 建立夾具資料夾、合成地震數據、執行一輪並收集結果、事件、srLog、console與各資料夾內容
 import fs from 'fs'
-import path from 'path'
 import util from 'util'
 import crypto from 'crypto'
 import { mock } from 'node:test'
@@ -39,13 +38,14 @@ let readFileOri = fs.readFileSync
 let readdirOri = fs.readdirSync
 
 //readTree, 資料夾內容(相對路徑對內容): 檔案為文字, 資料夾為'<dir>', 連結為'<link>'(不進入); 資料夾不存在時為null
+//路徑以原寫法接名稱, 使fd含'..'者讀到系統所到之資料夾(path.join會先依字面消去)
 let readTree = (fd) => {
     if (!fs.existsSync(fd)) {
         return null
     }
     let r = {}
     let walk = (rel) => {
-        _.each(readdirOri(path.join(fd, rel), { withFileTypes: true }), (d) => {
+        _.each(readdirOri(`${fd}/${rel}`, { withFileTypes: true }), (d) => {
             let k = rel ? `${rel}/${d.name}` : d.name
             if (d.isSymbolicLink()) {
                 r[k] = '<link>'
@@ -55,7 +55,7 @@ let readTree = (fd) => {
                 walk(k)
             }
             else {
-                r[k] = readFileOri(path.join(fd, k), 'utf8')
+                r[k] = readFileOri(`${fd}/${k}`, 'utf8')
             }
         })
     }
